@@ -236,6 +236,7 @@ export async function runPublicCli(rawArgv: string[]): Promise<number> {
     if (command === "notes") {
       const action = rest[0];
       if (
+        action !== "sessions" &&
         action !== "summary" &&
         action !== "show" &&
         action !== "path" &&
@@ -246,7 +247,7 @@ export async function runPublicCli(rawArgv: string[]): Promise<number> {
         console.error("Run rl help notes for available commands.");
         return 1;
       }
-      if (action !== "summary") {
+      if (action !== "summary" && action !== "sessions") {
         const noteKind = rest[1] ?? "context";
         if (noteKind !== "context" && noteKind !== "progress") {
           console.error(
@@ -268,6 +269,11 @@ export async function runPublicCli(rawArgv: string[]): Promise<number> {
       process.env,
       initialCwd,
     );
+
+    if (command === "dashboard") {
+      const { dashboardCommand } = await import("./dashboard/service.js");
+      return await dashboardCommand(envSettings.stateDir, rest);
+    }
 
     if (command === "cloud") {
       const { main: cloudMain } = await import("./cloud.js");
@@ -512,6 +518,8 @@ export async function runPublicCli(rawArgv: string[]): Promise<number> {
 
       case "notes": {
         const action = rest[0]!;
+        if (action === "sessions")
+          return await stateMain([...stateFlags, "journal", ...rest.slice(1)]);
         if (action === "summary") {
           return await summaryMain([
             ...stateFlags,

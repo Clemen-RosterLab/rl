@@ -1,3 +1,4 @@
+import { syncOnEntry } from "./sync.js";
 import path from "node:path";
 import { accessLabel, lastAccessed } from "./access.js";
 import { pullRequestBase, repositoryBase, resolveBase } from "./base.js";
@@ -109,7 +110,10 @@ export async function openPickerWorktree(
   const [root, branch] = store.worktree(item.path);
   if (branch !== item.branch)
     throw new Error("Workspace branch changed during selection; retry");
-  if (!item.switched) await store.adopt(root, defaultBase);
+  if (!item.switched) {
+    const [, instance] = await store.adopt(root, defaultBase);
+    await syncOnEntry(store, instance);
+  }
   return root;
 }
 

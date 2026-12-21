@@ -146,15 +146,20 @@ async function discover(
 export async function syncCodexSessions(
   store: Store,
   cwd?: string,
+  followWorktree = false,
 ): Promise<void> {
+  const recordAt = (dir: string) =>
+    followWorktree
+      ? store.instanceForWorktree(store.worktreeRoot(dir), undefined)
+      : store.current(dir);
   const records = await store.locked(() =>
     cwd
-      ? [store.current(cwd)]
+      ? [recordAt(cwd)]
       : store.records().filter(([, data]) => data.status === "active"),
   );
   const eligible = records.filter(([, data]) => {
     try {
-      return store.current(data.worktree)[1].key === data.key;
+      return recordAt(data.worktree)[1].key === data.key;
     } catch {
       return false;
     }
@@ -175,17 +180,22 @@ export async function syncCodexSessions(
     for (const [file, snapshot] of eligible) {
       let current;
       try {
-        current = store.current(snapshot.worktree);
+        current = recordAt(snapshot.worktree);
       } catch {
         continue;
       }
       const [currentFile, data] = current;
       if (currentFile !== file || data.key !== snapshot.key) continue;
+      const liveBranch = followWorktree
+        ? store.worktree(data.worktree)[1]
+        : data.branch;
       let changed = false;
       for (const session of sessions) {
         if (
           session.cwd !== data.worktree ||
-          (session.branch !== undefined && session.branch !== data.branch) ||
+          (session.branch !== undefined &&
+            session.branch !== data.branch &&
+            session.branch !== liveBranch) ||
           (session.branch === undefined &&
             timestamp(session.createdAt) < timestamp(data.createdAt))
         )

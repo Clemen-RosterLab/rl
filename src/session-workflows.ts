@@ -1,3 +1,4 @@
+import { sniperflowCommand } from "./help.js";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +30,8 @@ import {
   execute,
   git,
   inside,
+  writableDirectory,
+  isReadOnlyError,
   now,
   object,
   readJson,
@@ -338,6 +341,8 @@ function settleRequest(file: string, data: Instance, run: WorkflowRun): void {
   saveRequests(file, values);
 }
 
+export class ReadOnlyWorkflowRequestError extends Error {}
+
 /** Called under the instance lock. Events queue instructions; they never launch a process. */
 export function observeWorkflowEvent(
   store: Store,
@@ -347,7 +352,9 @@ export function observeWorkflowEvent(
   event: string,
   tool?: string,
   paths: string[] = [],
+  options: { readOnly?: boolean } = {},
 ): Request[] {
+  if (options.readOnly && !hasAutomation(data.worktree)) return [];
   const config = readAutomation(data.worktree);
   const matches = Object.entries(config.workflows).filter(([, workflow]) =>
     workflow.triggers?.some((trigger) =>
@@ -406,6 +413,11 @@ export function observeWorkflowEvent(
         !request.runId &&
         !request.dismissed,
     );
+    if (options.readOnly) {
+      throw new ReadOnlyWorkflowRequestError(
+        `RL cannot queue workflow ${workflow} for ${event}: the hook has read-only access to shared state`,
+      );
+    }
     if (pending) {
       pending.fingerprint = fingerprint;
       pending.event = event;
@@ -438,13 +450,17 @@ export function observeWorkflowEvent(
     }
     values.splice(index, 1);
   }
-  if (result.length > 0) {
+  if (result.length > 0 && !options.readOnly) {
     saveRequests(file, values);
   }
   return result;
 }
 
-export function automationContext(root: string): string {
+export function automationContext(root: string, readOnly = false): string {
+  if (readOnly)
+    return hasAutomation(root)
+      ? "RL shared state is read-only. Workspace-configured workflow gates still apply."
+      : "RL shared state is read-only. Continue the task without recording built-in workflow milestones.";
   const config = readAutomation(root);
   const fingerprint = createHash("sha256")
     .update(JSON.stringify(config))
@@ -687,7 +703,7 @@ export async function callWorkflowTool(
   }
 
   if (name === "rl_workflow_context") {
-    const [, data] = store.current();
+    const [file, data] = store.current();
     const config = readAutomation(data.worktree);
     if (input.agent !== undefined) {
       if (
@@ -712,7 +728,12 @@ export async function callWorkflowTool(
       configured: hasAutomation(data.worktree),
       source: hasAutomation(data.worktree) ? "workspace" : "built-in",
       ...config,
-      instructions: automationContext(data.worktree),
+      standaloneWorkflows: { sniperflow: sniperflowCommand },
+      instructions: automationContext(
+        data.worktree,
+        !writableDirectory(store.root) ||
+          !writableDirectory(path.dirname(file)),
+      ),
       protocol: workflowProtocol(),
     };
   }
@@ -878,7 +899,7 @@ export async function callWorkflowTool(
       };
     });
   }
-  return store.locked(() => {
+  const eventOrPending = (readOnly: boolean) => {
     const [file, data] = store.current();
     store.assertSessionOwner(file, parent.agent, parent.sessionId);
 
@@ -909,9 +930,28 @@ export async function callWorkflowTool(
         event,
         input.tool as string | undefined,
         input.paths as string[] | undefined,
+        { readOnly },
       );
     }
-
+  };
+  if (name === "rl_workflow_pending") return eventOrPending(true);
+  if (name === "rl_workflow_event") {
+    const [file] = store.current();
+    if (
+      !writableDirectory(store.root) ||
+      !writableDirectory(path.dirname(file))
+    )
+      return eventOrPending(true);
+    try {
+      return await store.locked(() => eventOrPending(false));
+    } catch (error) {
+      if (isReadOnlyError(error)) return eventOrPending(true);
+      throw error;
+    }
+  }
+  return store.locked(() => {
+    const [file, data] = store.current();
+    store.assertSessionOwner(file, parent.agent, parent.sessionId);
     if (name === "rl_workflow_dismiss") {
       const values = requests(file);
       const request = values.find(

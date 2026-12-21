@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { spawnSync, spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import lockfile from "proper-lockfile";
 import { UsageError } from "./errors.js";
@@ -76,6 +77,7 @@ export const git = (cwd: string, ...args: string[]): string =>
 export const gitRaw = (cwd: string, ...args: string[]): string =>
   run(["git", "-C", cwd, ...args], cwd, true);
 export interface CommandResult {
+  signal?: string;
   code: number;
   stdout: string;
   stderr: string;
@@ -93,6 +95,7 @@ export async function execute(
     abortGraceMs?: number;
     maxOutputBytes?: number;
     processGroup?: boolean;
+    onSpawn?: () => void;
   } = {},
 ): Promise<CommandResult> {
   options.signal?.throwIfAborted();
@@ -105,6 +108,7 @@ export async function execute(
         ? "inherit"
         : ["pipe", "pipe", options.terminalError ? "inherit" : "pipe"],
     });
+    if (options.onSpawn) child.once("spawn", options.onSpawn);
     let stdout = "",
       stderr = "";
     let outputBytes = 0;
@@ -180,6 +184,7 @@ export async function execute(
         code: timedOut
           ? 124
           : (code ?? 128 + (os.constants.signals[signal!] ?? 1)),
+        ...(signal ? { signal } : {}),
         stdout,
         stderr: timedOut
           ? `${stderr}\nCommand timed out after ${options.timeoutMs} ms`.trim()
@@ -219,18 +224,47 @@ export function atomicWrite(file: string, text: string): void {
 }
 export const writeJson = (file: string, data: unknown): void =>
   atomicWrite(file, JSON.stringify(data, null, 2) + "\n");
+export function writableDirectory(directory: string): boolean {
+  try {
+    fs.accessSync(directory, fs.constants.W_OK);
+    return true;
+  } catch (error) {
+    if (isReadOnlyError(error)) return false;
+    throw error;
+  }
+}
+
+export function isReadOnlyError(error: unknown): boolean {
+  return ["EPERM", "EACCES", "EROFS"].includes(
+    (error as NodeJS.ErrnoException)?.code ?? "",
+  );
+}
+
 export async function locked<T>(
   directory: string,
   name: string,
   action: () => T | Promise<T>,
 ): Promise<T> {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const release = await lockfile.lock(directory, {
-    realpath: false,
-    lockfilePath: path.join(directory, name),
-    stale: 120000,
-    retries: { retries: 1200, factor: 1, minTimeout: 25, maxTimeout: 100 },
-  });
+  // Only contention can clear while we wait. Surface filesystem denials immediately.
+  let release;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      release = await lockfile.lock(directory, {
+        realpath: false,
+        lockfilePath: path.join(directory, name),
+        stale: 120000,
+      });
+      break;
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ELOCKED" ||
+        attempt >= 1200
+      )
+        throw error;
+      await delay(25);
+    }
+  }
   try {
     return await action();
   } finally {

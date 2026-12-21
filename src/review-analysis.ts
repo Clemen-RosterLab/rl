@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
+import { noteExcerpt } from "./workspace-notes.js";
 import path from "node:path";
 import type { Agent } from "./agents.js";
 import { runStructuredAgentTurn } from "./agents/headless.js";
@@ -380,14 +380,6 @@ function validateAnalysis(
   return parsed.data;
 }
 
-function readOptionalNote(instanceFile: string, name: string): string {
-  const target = path.join(path.dirname(instanceFile), name);
-  if (!fs.existsSync(target)) {
-    return "";
-  }
-  return fs.readFileSync(target, "utf8").slice(0, 12000);
-}
-
 export async function analyse(
   review: ReviewStore,
   snapshot: Snapshot,
@@ -412,10 +404,10 @@ export async function analyse(
           ? "opencode"
           : "agy");
 
-  const notes = ["context.md", "progress.md"].map((name) => ({
-    name,
+  const notes = (["context", "progress"] as const).map((kind) => ({
+    name: kind + ".md",
     source: "User/agent-authored claims; not execution evidence",
-    text: readOptionalNote(review.file, name),
+    text: noteExcerpt(review.file, review.data, kind, 12000),
   }));
 
   const prompt = [

@@ -18,6 +18,7 @@ import {
   gitRaw,
   inside,
   locked,
+  isReadOnlyError,
   message,
   now,
   object,
@@ -29,6 +30,12 @@ import { StateValidationError } from "./errors.js";
 import { gitCommonDir } from "./git/base.js";
 import { InstanceDiskSchema } from "./schemas/instance.js";
 import type { TaskState } from "./task-state.js";
+import {
+  appendEntry,
+  queueAppend,
+  workspaceNote,
+  type NoteKind,
+} from "./workspace-notes.js";
 import { NOTE_TEMPLATES } from "./templates.js";
 
 export type { Agent } from "./agents.js";
@@ -319,22 +326,60 @@ export class Store {
     }
   }
 
-  readDocument(file: string, kind: "context" | "progress"): string {
-    return fs.readFileSync(path.join(path.dirname(file), `${kind}.md`), "utf8");
+  async showNote(kind: NoteKind): Promise<string> {
+    try {
+      return await this.locked(() => {
+        const [file, data] = this.current();
+        return workspaceNote(file, data, kind, true);
+      });
+    } catch (error) {
+      if (!isReadOnlyError(error)) throw error;
+      const [file, data] = this.current();
+      return workspaceNote(file, data, kind);
+    }
+  }
+
+  async appendNote(kind: NoteKind, text: string): Promise<"shared" | "queued"> {
+    const [expectedFile, expected] = this.current();
+    let written = false;
+    try {
+      return await this.locked(() => {
+        const [file, data] = this.current();
+        if (file !== expectedFile)
+          throw new Error("Workspace changed during note append");
+        const previous = workspaceNote(file, data, kind, true);
+        atomicWrite(
+          path.join(path.dirname(file), kind + ".md"),
+          appendEntry(previous, now(), text),
+        );
+        written = true;
+        this.save(file, data);
+        return "shared" as const;
+      });
+    } catch (error) {
+      if (!isReadOnlyError(error)) throw error;
+      if (written) return "shared";
+      if (this.current()[0] !== expectedFile)
+        throw new Error("Workspace changed during note append");
+      queueAppend(expected, kind, text);
+      return "queued";
+    }
+  }
+
+  flushNotes(file: string, data: Instance): void {
+    if (!fs.existsSync(path.join(data.worktree, ".rl-pending-notes"))) return;
+    for (const kind of ["context", "progress"] as const)
+      workspaceNote(file, data, kind, true);
   }
 
   updateDocument(
     file: string,
     data: Instance,
     kind: "context" | "progress",
-    action: "set" | "append",
     text: string,
   ): void {
-    const content =
-      action === "append"
-        ? `${this.readDocument(file, kind).trimEnd()}\n\n### Update ${now()}\n\n${text.trimEnd()}\n`
-        : text;
-    atomicWrite(path.join(path.dirname(file), `${kind}.md`), content);
+    workspaceNote(file, data, kind, true);
+    atomicWrite(path.join(path.dirname(file), kind + ".md"), text);
     this.save(file, data);
   }
 
@@ -366,13 +411,18 @@ export class Store {
     return entries;
   }
 
-  worktree(cwd: string): [string, string] {
+  worktreeRoot(cwd: string): string {
     const root = canonical(git(cwd, "rev-parse", "--show-toplevel"));
     if (gitCommonDir(root) !== gitCommonDir(this.repo)) {
       throw new Error(
         "Current directory does not belong to the configured RL repository",
       );
     }
+    return root;
+  }
+
+  worktree(cwd: string): [string, string] {
+    const root = this.worktreeRoot(cwd);
     const branch = git(root, "branch", "--show-current");
     if (!branch) {
       throw new Error("RL instances require a checked-out branch");
@@ -384,11 +434,11 @@ export class Store {
     return this.instanceForWorktree(...this.worktree(cwd));
   }
 
-  /** Call only with a worktree validated by `worktree()`. */
-  instanceForWorktree(root: string, branch: string): RecordEntry {
+  /** Detached hooks check registration by worktree while suspending branch tracking. */
+  instanceForWorktree(root: string, branch: string | undefined): RecordEntry {
     for (const [file, data] of this.records()) {
       if (data.status === "active" && data.worktree === root) {
-        if (data.branch !== branch) {
+        if (branch !== undefined && data.branch !== branch) {
           throw new Error(
             `Instance owns branch ${data.branch}; current branch is ${branch}`,
           );
@@ -604,6 +654,10 @@ export function hookCommand(
   return buildHookCommand(store, data, agent, event);
 }
 
-export function contextText(file: string, data: Instance): string {
-  return buildWorkspaceContextText(file, data);
+export function contextText(
+  file: string,
+  data: Instance,
+  readOnly = false,
+): string {
+  return buildWorkspaceContextText(file, data, readOnly);
 }

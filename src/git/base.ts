@@ -19,6 +19,45 @@ export function resolveCommitOid(cwd: string, ref: string): string | null {
   }
 }
 
+/** Identify the published head, including differently named tracked branches. */
+export function publishedBranch(
+  root: string,
+  branch: string,
+  remotes: readonly string[],
+  savedBase?: string,
+) {
+  const [trackedRemote, mergeRef, upstream] = git(
+    root,
+    "for-each-ref",
+    "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+    `refs/heads/${branch}`,
+  ).split("\0");
+  const defaultRemote =
+    remotes.length === 1
+      ? remotes[0]
+      : remotes.find((name) => name === "origin");
+  const remote = remotes.includes(trackedRemote)
+    ? trackedRemote
+    : defaultRemote;
+  if (!remote) return;
+  const tracked = mergeRef?.replace(/^refs\/heads\//, "");
+  const tracksBase =
+    tracked !== branch &&
+    (tracked === "test" ||
+      (savedBase &&
+        [upstream, `${remote}/${tracked}`, tracked, mergeRef].includes(
+          savedBase,
+        )));
+  if (remote === trackedRemote && tracked && !tracksBase)
+    return { remote, name: tracked, ref: upstream, tracked: true };
+  return {
+    remote,
+    name: branch,
+    ref: `refs/remotes/${remote}/${branch}`,
+    tracked: false,
+  };
+}
+
 export function gitCommonDir(cwd: string): string {
   return canonical(
     git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),

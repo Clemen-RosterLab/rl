@@ -1,3 +1,4 @@
+import { syncOnEntry } from "./sync.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -336,7 +337,7 @@ export async function main(argv: string[]): Promise<number> {
     }
   }
 
-  await context.store.adopt(
+  const [, instance] = await context.store.adopt(
     target.path,
     base,
     undefined,
@@ -347,6 +348,8 @@ export async function main(argv: string[]): Promise<number> {
         }
       : undefined,
   );
+
+  if (!values["no-fetch"]) await syncOnEntry(context.store, instance);
 
   if (values.setup) {
     const code = await locked(

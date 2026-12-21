@@ -23,6 +23,7 @@ export interface AgentEvent {
   childId?: string;
   cwd: string;
   resumable: boolean;
+  pendingPermission?: boolean;
 }
 export interface AgentAdapter {
   name: Agent;

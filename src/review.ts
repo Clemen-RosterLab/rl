@@ -1,5 +1,5 @@
+import { noteExcerpt } from "./workspace-notes.js";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { accessLabel } from "./access.js";
 import { activityView } from "./activity.js";
@@ -342,13 +342,10 @@ function summaryText(
     "Validation evidence: rl review has not executed tests. Saved agent progress and AI interpretations do not establish that tests passed.",
   );
   if (review) {
-    for (const name of ["context.md", "progress.md"]) {
-      const target = path.join(path.dirname(review.file), name);
-      if (fs.existsSync(target)) {
-        lines.push(
-          `${name} (user/agent-authored context)\n${fs.readFileSync(target, "utf8").slice(0, 8000)}`,
-        );
-      }
+    for (const kind of ["context", "progress"] as const) {
+      const excerpt = noteExcerpt(review.file, review.data, kind, 8000);
+      if (excerpt)
+        lines.push(`${kind}.md (user/agent-authored context)\n${excerpt}`);
     }
   }
   return `${lines.join("\n\n")}\n`;

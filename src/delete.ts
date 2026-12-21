@@ -1,3 +1,4 @@
+import { flushJournals } from "./session-journal.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -171,6 +172,15 @@ export async function main(argv: string[]): Promise<number> {
               }
             }
 
+            const record = savedRecords.find(
+              ([, data]) =>
+                data.status === "active" && data.worktree === item.path,
+            );
+            if (record)
+              await store.locked(() => {
+                flushJournals(store, record[1]);
+                store.flushNotes(...record);
+              });
             const result = await execute(
               [
                 "git",

@@ -1,3 +1,4 @@
+import { flushJournals, journalDirectory } from "./session-journal.js";
 import fs from "node:fs";
 import path from "node:path";
 import { activityView } from "./activity.js";
@@ -7,10 +8,12 @@ import { workflowSummary } from "./agent-runner.js";
 import { syncCodexSessions } from "./codex-sessions.js";
 import {
   args,
+  agentSessionId,
   arity,
   canonical,
   execute,
   git,
+  isReadOnlyError,
   json,
   message,
   now,
@@ -734,7 +737,7 @@ async function openPr(store: Store, asJson: boolean): Promise<number> {
 export async function main(argv: string[]): Promise<number> {
   const { values, positionals } = args(
     argv,
-    ["repo", "state-dir", "worktree", "base"],
+    ["repo", "state-dir", "worktree", "base", "session"],
     [
       "quiet",
       "fetch",
@@ -755,7 +758,10 @@ export async function main(argv: string[]): Promise<number> {
   );
   const [command, ...rest] = positionals;
 
-  if ((values.latest || values.l) && command !== "resume") {
+  const latest = Boolean(values.latest || values.l);
+  if (values.session !== undefined && command !== "resume")
+    throw new UsageError("--session is only supported by rl resume");
+  if (latest && command !== "resume") {
     throw new UsageError("--latest is only supported by rl resume");
   }
   if (values.desktop && command !== "resume")
@@ -763,6 +769,20 @@ export async function main(argv: string[]): Promise<number> {
       "--desktop is only supported by rl resume and rl agent start",
     );
 
+  if (command === "journal") {
+    arity(rest, 0);
+    const [, data] = store.current();
+    try {
+      await store.locked(() => flushJournals(store, data));
+    } catch (error) {
+      if (!isReadOnlyError(error)) throw error;
+      console.error(
+        "Shared storage is read-only. Pending journal entries will sync on a writable hook.",
+      );
+    }
+    console.log(path.join(journalDirectory(store), data.key));
+    return 0;
+  }
   if (command === "adopt") {
     arity(rest, 0, 1);
     if (rest[0] !== undefined && values.worktree !== undefined)
@@ -782,14 +802,19 @@ export async function main(argv: string[]): Promise<number> {
 
   if (command === "resume") {
     arity(rest, 0, 1);
-    return resumeSessions(
-      store,
-      rest[0] === undefined ? undefined : parseAgent(rest[0]),
-      {
-        latest: Boolean(values.latest || values.l),
-        desktop: Boolean(values.desktop),
-      },
-    );
+    const kind = rest[0] === undefined ? undefined : parseAgent(rest[0]);
+    let sessionId: string | undefined;
+    if (values.session !== undefined) {
+      if (latest)
+        throw new UsageError("Cannot combine --latest with --session");
+      if (!kind) throw new UsageError("--session requires an explicit agent");
+      sessionId = agentSessionId(kind, values.session);
+    }
+    return resumeSessions(store, kind, {
+      sessionId,
+      latest,
+      desktop: Boolean(values.desktop),
+    });
   }
 
   if (command === "doctor") {
@@ -861,6 +886,21 @@ export async function main(argv: string[]): Promise<number> {
     replacement = fs.readFileSync(rest[1] === "-" ? 0 : rest[1], "utf8");
   }
 
+  if (command === "context" || command === "progress") {
+    if (rest[0] === "append") {
+      const result = await store.appendNote(command, replacement);
+      if (result === "queued")
+        console.error(
+          "Note saved in the worktree for automatic sync to shared RL notes.",
+        );
+      return 0;
+    }
+    if (rest[0] === "show") {
+      arity(rest, 1);
+      process.stdout.write(await store.showNote(command));
+      return 0;
+    }
+  }
   return store.locked(() => {
     if (command === "archive") {
       arity(rest, 0);
@@ -931,17 +971,14 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "context" || command === "progress") {
       const target = path.join(path.dirname(file), `${command}.md`);
       const action = rest[0];
-      if (action === "path" || action === "show") {
+      if (action === "path") {
         arity(rest, 1);
-        if (action === "path") {
-          console.log(target);
-        } else {
-          process.stdout.write(store.readDocument(file, command));
-        }
+        store.flushNotes(file, data);
+        console.log(target);
         return 0;
       }
-      if (action === "set" || action === "append") {
-        store.updateDocument(file, data, command, action, replacement);
+      if (action === "set") {
+        store.updateDocument(file, data, command, replacement);
         return 0;
       }
       throw new UsageError(

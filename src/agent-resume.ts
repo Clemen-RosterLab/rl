@@ -1,3 +1,5 @@
+import { syncOnEntry } from "./sync.js";
+import { observeLaunch } from "./dashboard/attempt.js";
 import { agentAdapter } from "./agent-registry.js";
 import { reconcileNativeSessions } from "./agent-runner.js";
 import { desktopAgent, desktopLaunch } from "./agent-desktop.js";
@@ -7,19 +9,20 @@ import { agentSessionId, execute, message, now, timestamp } from "./common.js";
 import type { Store } from "./store.js";
 import { sanitizeTerminalText } from "./tui/ansi.js";
 import { runFzf } from "./tui/fzf.js";
-import { readWorkflowConfig, workflowEnvironment } from "./workflow-config.js";
+import { agentEnvironment } from "./workflow-config.js";
 
 export async function resumeSessions(
   store: Store,
   kind?: Agent,
-  options: { latest?: boolean; desktop?: boolean } = {},
+  options: { latest?: boolean; desktop?: boolean; sessionId?: string } = {},
 ): Promise<number> {
   if (options.desktop && kind) desktopAgent(kind);
   if (!kind || kind === "codex") {
-    await syncCodexSessions(store);
+    await syncCodexSessions(store, process.cwd(), true);
   }
-  const [, data] = await store.locked(() => {
-    const record = store.current();
+  const { data, branch } = await store.locked(() => {
+    const [root, branch] = store.worktree(process.cwd());
+    const record = store.instanceForWorktree(root, undefined);
     if (!kind || kind === "agy" || kind === "opencode") {
       reconcileNativeSessions(
         store,
@@ -27,7 +30,7 @@ export async function resumeSessions(
         kind === "agy" || kind === "opencode" ? [kind] : ["agy", "opencode"],
       );
     }
-    return record;
+    return { data: record[1], branch };
   });
   const kinds: Agent[] = kind
     ? [kind]
@@ -38,6 +41,10 @@ export async function resumeSessions(
     .flatMap((agent) =>
       (data.sessions[agent] ?? []).map((session) => ({ ...session, agent })),
     )
+    .filter(
+      (session) =>
+        options.sessionId === undefined || session.id === options.sessionId,
+    )
     .sort((a, b) => {
       const recent = timestamp(b.lastUsedAt) - timestamp(a.lastUsedAt);
       if (recent > 0n) return 1;
@@ -46,6 +53,10 @@ export async function resumeSessions(
     });
 
   if (choices.length === 0) {
+    if (options.sessionId !== undefined)
+      throw new Error(
+        `No ${kind} session ${options.sessionId} recorded for workspace ${data.id}`,
+      );
     throw new Error(
       `No ${kind ? `${kind} ` : ""}session recorded for ${data.id}. Use 'rl agent save' to save a session first`,
     );
@@ -85,10 +96,16 @@ export async function resumeSessions(
     selected = picked.items[0];
   }
 
+  if (branch === data.branch) await syncOnEntry(store, data);
+  else
+    console.error(
+      `Resuming on checked-out branch ${sanitizeTerminalText(branch)}. Skipping the automatic merge for ${sanitizeTerminalText(data.branch)}.`,
+    );
   return resumeAgent(store, selected.agent, {
     cwd: data.worktree,
     sessionId: selected.id,
     expectedKey: data.key,
+    expectedBranch: branch,
     desktop: options.desktop,
   });
 }
@@ -101,6 +118,7 @@ export async function resumeAgent(
     sessionId?: string;
     prompt?: string;
     expectedKey?: string;
+    expectedBranch?: string;
     desktop?: boolean;
   } = {},
 ): Promise<number> {
@@ -115,7 +133,18 @@ export async function resumeAgent(
   }
 
   const [file, data, sid] = await store.locked(() => {
-    const [instanceFile, instance] = store.current(cwd);
+    const [root, branch] = store.worktree(cwd);
+    if (
+      options.expectedBranch !== undefined &&
+      branch !== options.expectedBranch
+    )
+      throw new Error(
+        "Workspace branch changed during session selection; retry resume",
+      );
+    const [instanceFile, instance] = store.instanceForWorktree(
+      root,
+      options.expectedBranch === undefined ? branch : undefined,
+    );
     if (options.expectedKey && instance.key !== options.expectedKey) {
       throw new Error("Instance changed before agent launch");
     }
@@ -154,21 +183,27 @@ export async function resumeAgent(
     );
   const command =
     desktop?.command ?? agentAdapter(kind).resumeArgs(sid, options.prompt);
-  const result = await execute(command, data.worktree, {
-    interactive: true,
-    env: {
-      ...workflowEnvironment(
-        store.repo,
-        data.worktree,
-        readWorkflowConfig(store.repo),
-      ),
-      RL_STATE_DIR: store.stateDir,
-    },
-  });
+  const invoke = (attemptId?: string, onSpawn?: () => void) =>
+    execute(command, data.worktree, {
+      onSpawn,
+      interactive: true,
+      env: {
+        ...agentEnvironment(store.repo, data.worktree),
+        RL_AGENT_HARNESS: kind,
+        ...(attemptId ? { RL_OBS_ATTEMPT: attemptId } : {}),
+        RL_STATE_DIR: store.stateDir,
+      },
+    });
+  const result = options.desktop
+    ? await invoke()
+    : await observeLaunch(file, kind, sid, invoke);
 
   if (result.code === 0 && (!desktop || desktop.resumesSession)) {
     await store.locked(() => {
-      const [currentFile, current] = store.current(data.worktree);
+      const [currentFile, current] = store.instanceForWorktree(
+        store.worktreeRoot(data.worktree),
+        undefined,
+      );
       if (currentFile !== file) {
         throw new Error("Instance changed while the agent was running");
       }

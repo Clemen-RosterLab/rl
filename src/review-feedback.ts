@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
+import { noteExcerpt } from "./workspace-notes.js";
 import { STALE_AFTER_MS } from "./activity.js";
 import { agentAdapter } from "./agent-registry.js";
 import { resumeAgent } from "./agent-resume.js";
@@ -35,14 +35,6 @@ export interface FeedbackOptions {
   send?: boolean;
   resume?: boolean;
   retry?: string;
-}
-
-function readOptionalWorkspaceNote(instanceFile: string, name: string): string {
-  const target = path.join(path.dirname(instanceFile), name);
-  if (!fs.existsSync(target)) {
-    return "";
-  }
-  return fs.readFileSync(target, "utf8").slice(0, 8000);
 }
 
 export async function feedback(
@@ -191,10 +183,10 @@ export async function feedback(
       );
     }
 
-    const context = ["context.md", "progress.md"]
+    const context = (["context", "progress"] as const)
       .map(
-        (name) =>
-          `${name} (recorded claims, not verified test results):\n${readOptionalWorkspaceNote(review.file, name)}`,
+        (kind) =>
+          `${kind}.md (recorded claims, not verified test results):\n${noteExcerpt(review.file, current, kind, 8000)}`,
       )
       .join("\n\n");
 

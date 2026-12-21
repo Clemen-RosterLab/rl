@@ -37,6 +37,12 @@ Run `rl` to pick a workspace, `rl switch -` to return to the previous one, or
 `rl resume` to continue a saved agent conversation.
 
 
+## Session journal
+
+RL saves prompts and reply summaries as Markdown in adopted workspaces. Run
+`rl notes sessions` to find the journal, or set `RL_OBSIDIAN_VAULT` to an
+existing vault’s absolute path before starting your agent. [Journal details](docs/obsidian-agents.md#session-journal)
+
 ## Live review
 
 Watch changes as agents work. Browse commits and files, inspect coloured diffs,
@@ -74,3 +80,5 @@ npm test
 See the [development reference](docs/reference.md#development) for local installation.
 
 [MIT license](LICENSE).
+
+Inspect local and SSH-forwarded agent activity with the [RL Agents Obsidian dashboard](docs/obsidian-agents.md).

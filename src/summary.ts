@@ -1,3 +1,4 @@
+import { workspaceNote } from "./workspace-notes.js";
 import fs from "node:fs";
 import path from "node:path";
 import { pullRequestBase } from "./base.js";
@@ -9,6 +10,7 @@ import {
   expandHome,
   git,
   gitRaw,
+  isReadOnlyError,
   isSymlink,
   now,
   required,
@@ -232,27 +234,30 @@ export async function main(argv: string[]): Promise<number> {
     required(values, "state-dir"),
   );
 
+  const snapshot = (flush: boolean) => {
+    const [currentFile, currentData] = store.current();
+    const readNote = (kind: "context" | "progress") => {
+      const text = workspaceNote(currentFile, currentData, kind, flush);
+      return text === NOTE_TEMPLATES[kind + ".md"] ? "" : text;
+    };
+    return {
+      file: currentFile,
+      data: currentData,
+      context: readNote("context"),
+      progress: readNote("progress"),
+    };
+  };
   const {
     file: instanceFile,
     data: instanceData,
     context,
     progress,
-  } = await store.locked(() => {
-    const [currentFile, currentData] = store.current();
-    const readNote = (name: string) => {
-      const text = fs.readFileSync(
-        path.join(path.dirname(currentFile), name),
-        "utf8",
-      );
-      return text === NOTE_TEMPLATES[name] ? "" : text;
-    };
-    return {
-      file: currentFile,
-      data: currentData,
-      context: readNote("context.md"),
-      progress: readNote("progress.md"),
-    };
-  });
+  } = await store
+    .locked(() => snapshot(true))
+    .catch((error) => {
+      if (!isReadOnlyError(error)) throw error;
+      return snapshot(false);
+    });
 
   const report = renderSummaryMarkdown(
     store,

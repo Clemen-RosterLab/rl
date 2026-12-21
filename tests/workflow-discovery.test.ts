@@ -29,6 +29,18 @@ test("an existing session discovers and completes the default team using only th
   const context = JSON.parse(
     w.rl(["workflow", "context", "--json"], { cwd: w.a }).stdout,
   );
+  const command = "rl workflow sniperflow '<objective>'";
+  assert.equal(context.standaloneWorkflows.sniperflow.command, command);
+  assert.ok(context.instructions.includes(command));
+  const list = JSON.parse(
+    w.rl(["workflow", "list", "--json"], { cwd: w.a }).stdout,
+  );
+  assert.equal(list.sniperflow.command, command);
+  assert.ok(
+    w
+      .rl(["workflow", "show", "sniperflow"], { cwd: w.a })
+      .stdout.includes(command),
+  );
   assert.equal(context.protocol.coordinator, "current-session");
   assert.equal(context.protocol.requiresMcp, false);
   assert.equal(context.protocol.requiresRlLauncher, false);

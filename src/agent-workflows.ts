@@ -1,3 +1,4 @@
+import { sniperflowCommand } from "./help.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -441,12 +442,17 @@ export async function main(argv: string[]): Promise<number> {
           ? config.policies
           : config.workflows;
 
+    const includeSniperflow =
+      namespace === "workflow" && !Object.hasOwn(entries, "sniperflow");
     if (action === "list") {
       arity(rest, 0);
+      const listed = includeSniperflow
+        ? { ...entries, sniperflow: sniperflowCommand }
+        : entries;
       if (asJson) {
-        json(entries);
+        json(listed);
       } else {
-        for (const [entryName, entryValue] of Object.entries(entries)) {
+        for (const [entryName, entryValue] of Object.entries(listed)) {
           const summary =
             "description" in entryValue
               ? visible(entryValue.description)
@@ -457,6 +463,14 @@ export async function main(argv: string[]): Promise<number> {
     } else {
       arity(rest, namespace === "workflow" ? 0 : 1, 1);
       const name = rest[0] ?? defaultWorkflow(config);
+      if (includeSniperflow && name === "sniperflow") {
+        if (asJson) json(sniperflowCommand);
+        else
+          console.log(
+            sniperflowCommand.description + "\n" + sniperflowCommand.command,
+          );
+        return 0;
+      }
       if (!Object.hasOwn(entries, name)) {
         throw new Error(`Unknown ${namespace}: ${name}`);
       }

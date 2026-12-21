@@ -214,6 +214,20 @@ async function callTool(
       `text must be non-empty and at most ${MAX_NOTE_LENGTH} characters`,
     );
   }
+  if (tool.append && typeof text === "string") {
+    const status = await store.appendNote(
+      name === "rl_context_append" ? "context" : "progress",
+      text,
+    );
+    return status === "queued"
+      ? "Update saved in the worktree for automatic sync."
+      : "Update appended.";
+  }
+  if (name === "rl_progress") return store.showNote("progress");
+  if (name === "rl_context") {
+    const [file, data] = store.current();
+    return contextText(file, data);
+  }
   if (name === "rl_status") {
     await syncCodexSessions(store, process.cwd());
   }
@@ -248,23 +262,8 @@ async function callTool(
               : {}),
           },
         });
-      case "rl_context":
-        return contextText(file, data);
-      case "rl_progress":
-        return store.readDocument(file, "progress");
-      default: {
-        if (typeof text !== "string") {
-          throw new Error("text is required");
-        }
-        store.updateDocument(
-          file,
-          data,
-          name === "rl_context_append" ? "context" : "progress",
-          "append",
-          text,
-        );
-        return "Update appended.";
-      }
+      default:
+        throw new Error("Unknown RL note operation");
     }
   });
 }

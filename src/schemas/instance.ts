@@ -51,6 +51,8 @@ export const ActivityEntrySchema = z.strictObject({
   observedAt: IsoTimestampSchema,
   resumable: z.boolean(),
   contextHash: z.string().optional(),
+  attemptId: z.uuid().optional(),
+  pendingPermission: z.boolean().optional(),
 });
 
 export const HookHealthSchema = z.strictObject({

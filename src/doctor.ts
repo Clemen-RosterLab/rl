@@ -4,6 +4,7 @@ import { activityView, STALE_AFTER_MS } from "./activity.js";
 import { adapters, agentAdapter } from "./agent-registry.js";
 import { inspectInstalledHooks } from "./agents/hook-installer.js";
 import { execute, json, message } from "./common.js";
+import { readCodexReceipt } from "./hook-receipt.js";
 import { findExecutable } from "./dependencies.js";
 import type { Store } from "./store.js";
 
@@ -82,6 +83,11 @@ export async function doctor(
       }
 
       const health = data.hookHealth?.[adapter.name];
+      const receipt =
+        adapter.name === "codex" ? readCodexReceipt(data) : undefined;
+      const shared = health?.lastSuccess;
+      const local = receipt && (!shared || receipt.at > shared.at);
+      const lastSuccess = local ? receipt : shared;
       return {
         agent: adapter.name,
         configPath,
@@ -93,12 +99,13 @@ export async function doctor(
         executablePath,
         launchVerified,
         extendedHooks: Boolean(data.extendedHooks),
-        delivery: health?.lastSuccess ? "observed" : "not-observed",
+        delivery: lastSuccess ? "observed" : "not-observed",
         version,
         cliError,
         compatibility: "unverified",
         trust: "unknown",
-        lastSuccess: health?.lastSuccess ?? null,
+        lastSuccess: lastSuccess ?? null,
+        ...(local ? { deliverySource: "workspace" } : {}),
         lastError: health?.lastError ?? null,
         activity: activityView(data.activity?.[adapter.name]),
       };
@@ -137,6 +144,10 @@ export async function doctor(
       console.log(
         `  Last received event: ${item.lastSuccess ? `${item.lastSuccess.event} at ${item.lastSuccess.at}` : "none"}`,
       );
+      if (item.deliverySource === "workspace")
+        console.log(
+          "  Codex recorded delivery in the workspace because shared RL state was read-only.",
+        );
       if (item.missingEvents.length > 0) {
         console.log(
           `  Missing hooks: ${item.missingEvents.join(", ")}. Run rl setup adopt.`,

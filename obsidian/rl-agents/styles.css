@@ -1,0 +1,28 @@
+.rl-agents section {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-bottom: var(--size-4-2);
+}
+.rl-agents small {
+  display: block;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  margin: var(--size-4-1) 0;
+}
+.rl-agents .rl-agent-row {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  text-align: left;
+}
+.rl-agents dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--size-4-1) var(--size-4-2);
+}
+.rl-agents dt {
+  color: var(--text-muted);
+}
+.rl-agents dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

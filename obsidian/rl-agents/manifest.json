@@ -1,0 +1,9 @@
+{
+  "id": "rl-agents",
+  "name": "RL Agents",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.0",
+  "description": "Inspect local and SSH-forwarded RL workflow and agent observations.",
+  "author": "RL Workspaces",
+  "isDesktopOnly": true
+}

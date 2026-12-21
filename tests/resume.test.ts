@@ -70,6 +70,58 @@ test("an explicit agent filters the picker and supports selecting an older sessi
   assert.deepEqual(w.calls()[1].argv.slice(1), ["--resume", claude]);
 });
 
+for (const [agent, flag] of [
+  ["codex", "resume"],
+  ["claude", "--resume"],
+  ["agy", "--conversation"],
+  ["opencode", "--session"],
+]) {
+  test(`resume ${agent} --session selects only a saved workspace session without a picker`, (t) => {
+    const w = new Workspace(t);
+    const older =
+      agent === "opencode" ? "ses_MainSessionAbCd1234" : randomUUID();
+    const neighbor = randomUUID();
+    for (const id of [older, randomUUID()])
+      w.rl(["agent", "save", agent, id], { cwd: w.a });
+    w.rl(["agent", "save", agent, neighbor], { cwd: w.b });
+    const capture = sessionPicker(w);
+    assert.match(
+      w.rl(["resume", agent, "--session", neighbor], { cwd: w.a, ok: false })
+        .stderr,
+      /recorded for workspace/,
+    );
+    w.rl(
+      [
+        "resume",
+        agent,
+        "--session",
+        agent === "opencode" ? older : older.toUpperCase(),
+      ],
+      { cwd: w.a },
+    );
+    assert.deepEqual(
+      w.calls().map((call) => call.argv.slice(1)),
+      [[flag, older]],
+    );
+    assert.ok(!fs.existsSync(capture));
+  });
+}
+
+test("resume --session requires an agent and rejects all latest flags", (t) => {
+  const w = new Workspace(t);
+  const id = randomUUID();
+  const options = { cwd: w.a, ok: false };
+  assert.match(
+    w.rl(["resume", "--session", id], options).stderr,
+    /requires an explicit agent/,
+  );
+  for (const flag of ["--latest", "-l", "--l"])
+    assert.match(
+      w.rl(["resume", "claude", "--session", id, flag], options).stderr,
+      /Cannot combine --latest with --session/,
+    );
+});
+
 test("latest flags skip the picker and resume the most recently used matching session", (t) => {
   const w = new Workspace(t),
     older = randomUUID(),
@@ -165,7 +217,7 @@ test("a session removed or workspace branch changed during selection cannot laun
   );
   assert.match(
     w.rl(["resume"], { cwd: w.a, ok: false }).stderr,
-    /Instance owns branch/,
+    /branch changed during session selection/,
   );
   assert.ok(!fs.existsSync(w.log));
 });
@@ -178,4 +230,21 @@ test("bare resume with no sessions reports how to save one", (t) => {
   );
   w.rl(["resume", "invalid-agent"], { cwd: w.a, ok: false });
   assert.ok(!fs.existsSync(w.log));
+});
+
+test("resume opens the worktree’s saved conversation on its current hotfix branch", (t) => {
+  const w = new Workspace(t),
+    sid = randomUUID();
+  w.rl(["agent", "save", "codex", sid], { cwd: w.a });
+  w.git(w.a, "switch", "-c", "hotfix");
+  const head = w.git(w.a, "rev-parse", "HEAD");
+  const result = w.rl(["resume"], { cwd: w.a });
+  assert.match(result.stderr, /Resuming on checked-out branch hotfix/);
+  assert.deepEqual(w.calls().at(-1).argv.slice(1), ["resume", sid]);
+  w.hook("codex", sid, {
+    event: "PreToolUse",
+    extra: { tool_name: "Bash", tool_input: { command: "git status" } },
+  });
+  assert.equal(w.git(w.a, "branch", "--show-current"), "hotfix");
+  assert.equal(w.git(w.a, "rev-parse", "HEAD"), head);
 });

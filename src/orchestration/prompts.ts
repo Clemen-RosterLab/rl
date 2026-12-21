@@ -1,3 +1,4 @@
+import { sniperflowCommand } from "../help.js";
 import {
   COORDINATOR_INSTRUCTIONS,
   ROLE_PROGRESS_INSTRUCTIONS,
@@ -48,6 +49,7 @@ export function buildCoordinatorInstructions(options: {
     [
       "Use RL from this existing session; no special agent launcher or user-pasted workflow prompt is required.",
       "Run 'rl workflow context --json' to discover the active profiles, workflows, policies and the complete protocol.tools CLI commands and input schemas.",
+      `When the user requests Sniperflow, launch the standalone CLI command ${sniperflowCommand.command} in the adopted workspace. When launching it from your own shell tool, pass --provider with your harness name (codex, claude, agy or opencode) unless the user selected a different provider.`,
       "Use the CLI through your normal shell tools; an MCP connection is optional.",
       "If MCP tools are connected, the same operation names and schemas apply.",
       "Follow the active configuration automatically for applicable tasks.",

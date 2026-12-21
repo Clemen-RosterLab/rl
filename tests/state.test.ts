@@ -454,3 +454,59 @@ test("legacy Python timestamps retain microsecond ordering and unknown fields su
   assert.deepEqual(w.calls()[0].argv.slice(1), ["resume", newer]);
   assert.deepEqual(readJson(file).futureField, { retained: true });
 });
+
+test("append retains stdin while shared metadata is read-only and drains pending notes exactly once", async (t) => {
+  if (process.getuid?.() === 0)
+    return t.skip("root bypasses directory permissions");
+  const w = new Workspace(t);
+  const state = w.status().stateDirectory;
+  const parent = path.dirname(state);
+  const progress = path.join(state, "progress.md");
+  const original = read(progress);
+  const notes = [
+    "ROS-2349 investigation.\nNo application edits made.",
+    "Second agent update.",
+  ];
+  fs.chmodSync(parent, 0o555);
+  try {
+    await Promise.all(
+      notes.map((input) =>
+        w.commandAsync([CLI, "notes", "append", "progress", "-"], {
+          cwd: w.a,
+          input,
+        }),
+      ),
+    );
+    assert.equal(read(progress), original);
+    assert.equal(w.git(w.a, "status", "--porcelain"), "");
+    const visible = w.rl(["notes", "show", "progress"], { cwd: w.a }).stdout;
+    for (const note of notes) assert.ok(visible.includes(note));
+    assert.ok(
+      !w
+        .rl(["notes", "show", "progress"], { cwd: w.b })
+        .stdout.includes(notes[0]),
+    );
+    assert.match(w.hook("codex", randomUUID()).stdout, /ROS-2349/);
+  } finally {
+    fs.chmodSync(parent, 0o700);
+  }
+  const pending = path.join(w.a, ".rl-pending-notes");
+  const queued = fs
+    .readdirSync(pending)
+    .filter((name) => name !== ".gitignore");
+  assert.equal(queued.length, notes.length);
+  const entry = path.join(pending, queued[0]);
+  const savedEntry = read(entry);
+  w.hook("codex", randomUUID());
+  for (const note of notes) assert.equal(read(progress).split(note).length, 2);
+  // Replay a file left behind after the shared write but before queue cleanup.
+  write(entry, savedEntry);
+  const synced = read(progress);
+  assert.equal(
+    w.rl(["notes", "show", "progress"], { cwd: w.a }).stdout,
+    synced,
+  );
+  assert.deepEqual(fs.readdirSync(path.join(w.a, ".rl-pending-notes")), [
+    ".gitignore",
+  ]);
+});

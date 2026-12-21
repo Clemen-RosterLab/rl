@@ -9,7 +9,10 @@ export const codex: AgentAdapter = {
   name: "codex",
   configPath: ".codex/hooks.json",
   events: { ...lifecycleEvents },
-  extraEvents: { Interrupt: "turn.interrupted" },
+  extraEvents: {
+    Interrupt: "turn.interrupted",
+    PermissionRequest: "notification",
+  },
   observedId(value) {
     // The hook contract also documents thread IDs. Record these for diagnostics,
     // but don't send them to CLI resume until that contract is verified.
@@ -26,7 +29,10 @@ export const codex: AgentAdapter = {
   startArgs: (argv) => ["codex", ...argv],
   runArgs: (prompt, argv) => ["codex", "exec", ...argv, "--", prompt],
   parse(payload) {
-    return parseEvent(codex, payload);
+    const event = parseEvent(codex, payload);
+    if (event.nativeEvent === "PermissionRequest")
+      event.pendingPermission = true;
+    return event;
   },
   response: contextResponse,
 };

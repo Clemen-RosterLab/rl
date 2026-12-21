@@ -2,8 +2,23 @@ const fs = require("node:fs"),
   readline = require("node:readline");
 let role = "";
 const send = (value) => console.log(JSON.stringify(value));
-readline.createInterface({ input: process.stdin }).on("line", async (line) => {
-  const { id, method, params } = JSON.parse(line);
+const provider = require("node:path").basename(process.argv[1]);
+if (process.argv.includes("launch-sniperflow")) {
+  const child = require("node:child_process").spawnSync(
+    process.execPath,
+    [process.env.SNIPER_CLI, "workflow", "sniperflow", "Implement"],
+    { stdio: "inherit" },
+  );
+  process.exit(child.status ?? 1);
+}
+const lines = readline.createInterface({ input: process.stdin });
+if (provider === "claude" || provider === "opencode") {
+  const input = [];
+  lines.on("line", (line) => input.push(line));
+  lines.on("close", () => respond({ message: { content: input.join("\n") } }));
+} else lines.on("line", (line) => respond(JSON.parse(line)));
+async function respond({ id, method, params, event, message }) {
+  const agy = event === "user";
   if (method === "initialize") return send({ id, result: {} });
   if (method === "thread/start") {
     if (params.sandbox !== "read-only") process.exit(3);
@@ -17,13 +32,44 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     );
     return;
   }
-  if (method !== "turn/start") return;
-  const q = JSON.parse(params.input[0].text.split("\n")[0]);
+  if (!message && method !== "turn/start") return;
+  let request;
+  if (agy) {
+    const argv = process.argv.slice(2);
+    if (argv[argv.indexOf("--mode") + 1] !== "plan") process.exit(3);
+    JSON.parse(
+      fs.readFileSync(argv[argv.indexOf("--json-schema") + 1], "utf8"),
+    );
+  }
+  if (message) {
+    const [instructions, input] = message.content.split("\n");
+    role = instructions.match(/You are the (.*?) in RL/)[1];
+    request = input;
+  } else request = params.input[0].text.split("\n")[0];
+  const q = JSON.parse(request);
   fs.appendFileSync(
     process.env.SNIPER_LOG,
     JSON.stringify({ role, task: q.task, seconds: q.seconds }) + "\n",
   );
-  send({ id, result: { turn: { id: "turn" } } });
+  if (!message) send({ id, result: { turn: { id: "turn" } } });
+  const failReview = process.env.SNIPER_FAIL_REVIEW;
+  if (failReview && role === "quality") {
+    fs.writeFileSync(failReview, "interrupted");
+    process.exit(11);
+  }
+  if (failReview && role === "orchestrator" && fs.existsSync(failReview))
+    process.exit(12);
+  const failVerify = process.env.SNIPER_FAIL_VERIFY;
+  if (
+    failVerify &&
+    role.startsWith("writer") &&
+    q.task.includes('"instructions":"Verify"')
+  ) {
+    fs.writeFileSync(failVerify, "interrupted");
+    process.exit(11);
+  }
+  if (failVerify && role === "orchestrator" && fs.existsSync(failVerify))
+    process.exit(12);
   if (process.env.SNIPER_HANG === role) return;
   const timeoutMarker = process.env.SNIPER_WRITER_TIMEOUT;
   if (role === "writer-1" && timeoutMarker && !fs.existsSync(timeoutMarker)) {
@@ -116,6 +162,17 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     result = "Feature works.";
   else if (role.startsWith("writer")) {
     const job = JSON.parse(q.task.slice(q.task.indexOf('{"instructions"')));
+    const gate = process.env.SNIPER_WRITER_GATE;
+    if (gate && job.instructions === "Style") {
+      const until = Date.now() + 6000;
+      while (!fs.existsSync(gate) && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!fs.existsSync(gate)) process.exit(9);
+    }
+    if (gate && job.instructions === "Verify") {
+      if (!fs.existsSync(job.files[0])) process.exit(8);
+      fs.writeFileSync(gate, "verified");
+    }
     if (job.instructions === "Implement" && !q.followup) extensionSeconds = 5;
     else {
       const file = job.files[0];
@@ -132,6 +189,16 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
               file +
               "\n@@ -0,0 +1 @@\n+hello\n",
       };
+      if (agy && ["Implement", "Style"].includes(job.instructions)) {
+        fs.writeFileSync(file, "hello\n");
+        require("node:child_process").execFileSync("git", [
+          "add",
+          "-N",
+          "--",
+          file,
+        ]);
+        if (job.instructions === "Style") result.patch = "";
+      }
       if (job.instructions === "Remove")
         result.patch =
           "diff --git a/feature.ts b/feature.ts\ndeleted file mode 100644\n--- a/feature.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-hello\n";
@@ -153,23 +220,48 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     while (!fs.existsSync(gate))
       await new Promise((resolve) => setTimeout(resolve, 30));
   }
+  const report = {
+    summary: "Final report",
+    specialistQuestion: null,
+    extensionSeconds,
+    result,
+  };
+  if (process.env.SNIPER_CONSULT && !q.followup) {
+    if (
+      (role === "orchestrator" &&
+        (q.task.includes("Frame the objective") ||
+          q.task.includes("Decide this extension"))) ||
+      role === "specialist"
+    ) {
+      report.specialistQuestion = "Which files are relevant?";
+      report.result = null;
+    }
+  }
+  if (provider === "claude") return send({ structured_output: report });
+  if (provider === "opencode")
+    return send({
+      type: "text",
+      sessionID: "ses_sniperflow",
+      part: { text: JSON.stringify(report) },
+    });
+  if (agy)
+    return send({
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        conversation_id: require("node:crypto").randomUUID(),
+        structured_output: report,
+      },
+    });
   send({
     method: "item/completed",
     params: {
       threadId: "thread",
-      item: {
-        type: "agentMessage",
-        text: JSON.stringify({
-          summary: "Final report",
-          specialistQuestion: null,
-          extensionSeconds,
-          result,
-        }),
-      },
+      item: { type: "agentMessage", text: JSON.stringify(report) },
     },
   });
   send({
     method: "turn/completed",
     params: { threadId: "thread", turn: { status: "completed" } },
   });
-});
+}

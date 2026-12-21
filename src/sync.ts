@@ -1,9 +1,5 @@
 import path from "node:path";
-import {
-  commandContext,
-  contextOptions,
-  type CommandContext,
-} from "./command-context.js";
+import { commandContext, contextOptions } from "./command-context.js";
 import {
   args,
   canonical,
@@ -20,12 +16,13 @@ import {
   GIT_WORKFLOW_LOCK,
 } from "./git-safety.js";
 import {
-  resolveBaseRef,
   resolveCommitOid,
+  publishedBranch,
   type ResolvedBaseRef,
 } from "./git/base.js";
+import { normalizeGitRemoteHostPath, runGh } from "./github/client.js";
 import { worktrees } from "./repos.js";
-import type { Instance } from "./store.js";
+import type { Instance, Store } from "./store.js";
 import { sanitizeTerminalText } from "./tui/ansi.js";
 import {
   nameActiveInstances,
@@ -40,8 +37,6 @@ interface SyncTarget {
   name: string;
   branch: string;
   path: string;
-  requestedBase: string;
-  base?: ResolvedBaseRef;
 }
 
 interface SyncResultRow {
@@ -162,71 +157,24 @@ function renderSyncSummary(options: {
     : 0;
 }
 
-async function syncOneWorkspace(options: {
-  context: CommandContext;
-  target: SyncTarget;
-  results: readonly SyncResultRow[];
-  dryRun: boolean;
-  markInterrupted: (flag: boolean) => boolean;
-}): Promise<SyncResultRow> {
-  const { context, target, results, dryRun, markInterrupted } = options;
-  const { instance } = target;
-
+async function mergeFetchedRef(
+  instance: Instance,
+  ref: string,
+  dryRun: boolean,
+  markInterrupted: (flag: boolean) => boolean,
+): Promise<SyncResultRow> {
   const row: SyncResultRow = {
     branch: instance.branch,
     workspace: instance.worktree,
-    base: displayRef(target.base?.ref ?? target.requestedBase),
-    status: "skipped",
+    base: displayRef(ref),
+    status: "failed",
     detail: "",
   };
 
   try {
-    const [, current] = context.store.current(instance.worktree);
-    if (
-      current.key !== instance.key ||
-      current.worktree !== instance.worktree
-    ) {
-      throw new Error("RL workspace changed during sync; retry");
-    }
-
-    const checkout = worktrees(context.repo).find(
-      (entry) => canonical(entry.worktree) === instance.worktree,
-    );
-    if (!checkout || checkout.branch !== `refs/heads/${instance.branch}`) {
-      throw new Error("Workspace branch changed; retry");
-    }
-    if ("locked" in checkout) {
-      throw new Error("Worktree is locked");
-    }
-
-    assertReady(instance.worktree, true, instance.branch);
-
-    if (!target.base) {
-      row.status = "failed";
-      throw new Error(`Base does not exist: ${target.requestedBase}`);
-    }
-
-    const parent = target.base.ref.startsWith("refs/heads/")
-      ? results.find(
-          (other) => `refs/heads/${other.branch}` === target.base!.ref,
-        )
-      : undefined;
-    if (
-      parent &&
-      !["updated", "up-to-date", "would-update"].includes(parent.status)
-    ) {
-      throw new Error(`Base workspace ${parent.branch} was not synced`);
-    }
-
-    const resolvedOid = target.base.ref.startsWith("refs/heads/")
-      ? resolveCommitOid(context.repo, target.base.ref)
-      : target.base.oid;
-    if (!resolvedOid) {
-      row.status = "failed";
-      throw new Error("Base changed during sync; retry");
-    }
-
-    const base: ResolvedBaseRef = { ref: target.base.ref, oid: resolvedOid };
+    const oid = resolveCommitOid(instance.worktree, ref);
+    if (!oid) throw new Error(`Branch unavailable: ${displayRef(ref)}`);
+    const base: ResolvedBaseRef = { ref, oid };
     row.headBefore = git(instance.worktree, "rev-parse", "HEAD");
     row.baseCommit = base.oid;
     row.behindCommits = Number(
@@ -238,10 +186,7 @@ async function syncOneWorkspace(options: {
       ),
     );
 
-    if (
-      row.behindCommits === 0 &&
-      !(dryRun && parent?.status === "would-update")
-    ) {
+    if (row.behindCommits === 0) {
       row.status = "up-to-date";
       row.headAfter = row.headBefore;
       row.detail = "Already contains its base";
@@ -250,10 +195,7 @@ async function syncOneWorkspace(options: {
 
     if (dryRun) {
       row.status = "would-update";
-      row.detail =
-        parent?.status === "would-update"
-          ? "Would merge its updated local base; conflicts checked during sync"
-          : `Would merge ${row.behindCommits} base commit(s); conflicts checked during sync`;
+      row.detail = `Would merge ${row.behindCommits} commit(s) from ${displayRef(ref)}`;
       return row;
     }
 
@@ -354,6 +296,185 @@ async function syncOneWorkspace(options: {
   return row;
 }
 
+async function openPrBase(
+  root: string,
+  remotes: string[],
+  headRemote: string,
+  headBranch: string,
+): Promise<string | undefined> {
+  if (process.env.RL_PR_OFFLINE === "1") return;
+  const repositories = remotes
+    .map((remote) => ({
+      remote,
+      slug: normalizeGitRemoteHostPath(git(root, "remote", "get-url", remote)),
+    }))
+    .filter(({ slug }) => /^[\w.-]+\/[\w.-]+\/[\w.-]+$/.test(slug));
+  const head = repositories.find(({ remote }) => remote === headRemote);
+  if (!head) return;
+  const [host, owner] = head.slug.split("/");
+  const bases = new Set<string>();
+  for (const { remote, slug } of repositories) {
+    if (!slug.startsWith(host + "/")) continue;
+    const result = await runGh(root, [
+      "api",
+      "--hostname",
+      host,
+      "-X",
+      "GET",
+      `repos/${slug.slice(host.length + 1)}/pulls`,
+      "-f",
+      "state=open",
+      "-f",
+      `head=${owner}:${headBranch}`,
+    ]);
+    if (result.code !== 0)
+      throw new Error(result.stderr.trim() || "Open PR lookup failed");
+    for (const pr of JSON.parse(result.stdout)) {
+      if (
+        pr.state === "open" &&
+        pr.head?.ref === headBranch &&
+        host + "/" + pr.head.repo?.full_name?.toLowerCase() === head.slug &&
+        host + "/" + pr.base?.repo?.full_name?.toLowerCase() === slug &&
+        typeof pr.base.ref === "string"
+      ) {
+        git(root, "check-ref-format", `refs/heads/${pr.base.ref}`);
+        bases.add(`refs/remotes/${remote}/${pr.base.ref}`);
+      }
+    }
+  }
+  if (bases.size > 1)
+    throw new Error("Multiple open PR bases found for this branch");
+  return [...bases][0];
+}
+
+async function syncBranch(
+  store: Store,
+  instance: Instance,
+  remotes: string[],
+  dryRun: boolean,
+  markInterrupted: (flag: boolean) => boolean,
+): Promise<SyncResultRow> {
+  const root = instance.worktree;
+  const row: SyncResultRow = {
+    branch: instance.branch,
+    workspace: root,
+    base: "",
+    status: "skipped",
+    detail: "",
+  };
+  try {
+    const [, current] = store.current(instance.worktree);
+    if (
+      current.key !== instance.key ||
+      current.worktree !== instance.worktree
+    ) {
+      throw new Error("RL workspace changed during sync; retry");
+    }
+
+    const checkout = worktrees(store.repo).find(
+      (entry) => canonical(entry.worktree) === instance.worktree,
+    );
+    if (!checkout || checkout.branch !== `refs/heads/${instance.branch}`) {
+      throw new Error("Workspace branch changed; retry");
+    }
+    if ("locked" in checkout) {
+      throw new Error("Worktree is locked");
+    }
+
+    assertReady(instance.worktree, true, instance.branch);
+
+    row.status = "failed";
+    const head = publishedBranch(
+      root,
+      instance.branch,
+      remotes,
+      instance.baseBranch,
+    );
+    const published =
+      head && (head.tracked || resolveCommitOid(root, head.ref))
+        ? head.ref
+        : undefined;
+    let pulled: SyncResultRow | undefined;
+    if (published) {
+      pulled = await mergeFetchedRef(
+        instance,
+        published,
+        dryRun,
+        markInterrupted,
+      );
+      if (!["updated", "would-update", "up-to-date"].includes(pulled.status))
+        return pulled;
+    }
+    if (markInterrupted(false)) throw new Error("Sync interrupted");
+    const base =
+      head && (await openPrBase(root, remotes, head.remote, head.name));
+    if (!base)
+      return (
+        pulled ?? {
+          ...row,
+          status: "up-to-date",
+          detail: "No open PR base to merge",
+        }
+      );
+    if (!pulled)
+      throw new Error("Cannot merge PR base before pulling its published head");
+    if (base === published) return pulled;
+    const merged = await mergeFetchedRef(
+      instance,
+      base,
+      dryRun,
+      markInterrupted,
+    );
+    if (merged.status === "up-to-date" && pulled.status !== "up-to-date")
+      return pulled;
+    return merged;
+  } catch (error) {
+    return { ...row, detail: message(error) };
+  }
+}
+
+/** Refresh only the workspace being opened. A failed update must still allow entry. */
+export async function syncOnEntry(
+  store: Store,
+  instance: Instance,
+): Promise<void> {
+  try {
+    await locked(
+      path.join(store.root, GIT_WORKFLOW_DIRECTORY),
+      GIT_WORKFLOW_LOCK,
+      async () => {
+        const root = instance.worktree;
+        const remotes = git(root, "remote").split("\n").filter(Boolean);
+        const fetches = await fetchAllRemotes(root, remotes, true, () => false);
+        const failed = fetches.find((fetch) => fetch.status === "failed");
+        if (failed)
+          throw new Error(
+            `Fetch from ${failed.remote} failed: ${failed.detail}`,
+          );
+
+        const row = await syncBranch(
+          store,
+          instance,
+          remotes,
+          false,
+          (flag) => flag,
+        );
+        if (row.status !== "up-to-date") {
+          const detail = [row.base, row.detail, ...(row.conflicts ?? [])]
+            .filter(Boolean)
+            .join(": ");
+          if (row.status !== "updated") throw new Error(detail);
+          console.error(sanitizeTerminalText(detail));
+        }
+      },
+    );
+  } catch (error) {
+    console.error(
+      `Workspace update incomplete: ${sanitizeTerminalText(message(error))}`,
+    );
+  }
+}
+
 export async function main(argv: string[]): Promise<number> {
   const { values, positionals } = args(argv, contextOptions, [
     "dry-run",
@@ -373,10 +494,6 @@ export async function main(argv: string[]): Promise<number> {
       name,
       branch: instance.branch,
       path: instance.worktree,
-      requestedBase:
-        typeof instance.baseBranch === "string" && instance.baseBranch
-          ? instance.baseBranch
-          : context.defaultBase,
     }))
     .sort((a, b) => a.branch.localeCompare(b.branch));
 
@@ -441,7 +558,7 @@ export async function main(argv: string[]): Promise<number> {
             results.push({
               branch: target.branch,
               workspace: target.path,
-              base: target.requestedBase,
+              base: "",
               status: "failed",
               detail: `Fetch failed; no branches were merged. ${failureSummary}`,
             });
@@ -457,64 +574,25 @@ export async function main(argv: string[]): Promise<number> {
         }
 
         for (const target of selected) {
-          target.base =
-            resolveBaseRef(context.repo, target.requestedBase, {
-              prefer: "remote",
-              remotes,
-            }) ?? undefined;
-        }
-
-        const pending = [...selected];
-        while (pending.length > 0) {
           if (interrupted) {
-            for (const target of pending) {
-              results.push({
-                branch: target.branch,
-                workspace: target.path,
-                base: target.requestedBase,
-                status: "skipped",
-                detail: "Sync interrupted; workspace left unchanged",
-              });
-            }
-            break;
-          }
-
-          const readyIndex = pending.findIndex(
-            (target) =>
-              !target.base?.ref.startsWith("refs/heads/") ||
-              !pending.some(
-                (other) =>
-                  other !== target &&
-                  target.base!.ref === `refs/heads/${other.branch}`,
+            results.push({
+              branch: target.branch,
+              workspace: target.path,
+              base: "",
+              status: "skipped",
+              detail: "Sync interrupted",
+            });
+          } else {
+            results.push(
+              await syncBranch(
+                context.store,
+                target.instance,
+                remotes,
+                dryRun,
+                (flag) => (interrupted ||= flag),
               ),
-          );
-
-          if (readyIndex < 0) {
-            for (const target of pending) {
-              results.push({
-                branch: target.branch,
-                workspace: target.path,
-                base: target.requestedBase,
-                status: "skipped",
-                detail:
-                  "Cyclic local base dependencies; choose a base outside the cycle",
-              });
-            }
-            break;
+            );
           }
-
-          const [target] = pending.splice(readyIndex, 1);
-          const row = await syncOneWorkspace({
-            context,
-            target,
-            results,
-            dryRun,
-            markInterrupted: (flag) => {
-              if (flag) interrupted = true;
-              return interrupted;
-            },
-          });
-          results.push(row);
         }
 
         return renderSyncSummary({

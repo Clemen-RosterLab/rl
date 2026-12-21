@@ -11,6 +11,12 @@ interface Topic {
   examples?: string[];
   related?: string[];
 }
+export const sniperflowCommand = {
+  description:
+    "Launch recursive ticket implementation with agents from the current harness",
+  command: "rl workflow sniperflow '<objective>'",
+};
+
 const topics: Record<string, Topic> = {
   checkout: {
     group: "Workspaces",
@@ -87,7 +93,7 @@ const topics: Record<string, Topic> = {
   },
   sync: {
     group: "Workspaces",
-    description: "Fetch and merge each workspace's base into its branch",
+    description: "Pull workspace branches and merge their open PR bases",
     usage: "rl sync [workspaces...] [--dry-run] [--json]",
     options: [
       "--dry-run   Fetch and preview without changing branches or working files",
@@ -95,8 +101,8 @@ const topics: Record<string, Topic> = {
     ],
     notes: [
       "Defaults to all active RL workspaces in the selected repository. Optionally select by name, branch or absolute path.",
-      "Uses each workspace's saved base, or the repository default. Unqualified bases prefer origin; explicit local refs stay local.",
-      "Fetches configured remotes first. Any fetch failure stops merges. Local stacked bases are synced before their children.",
+      "Pulls each published branch before merging the base of its open PR. Branches without an open PR only receive their own upstream changes.",
+      "Fetches configured remotes first. Any fetch failure stops merges. A failed branch pull prevents its PR base merge.",
       "Skips dirty, locked, missing or busy worktrees. Conflicting merges are aborted so other branches can continue.",
       "Merges locally and does not push. Reports a result for every selected workspace; exits nonzero for conflicts, failures or skips.",
     ],
@@ -258,14 +264,15 @@ const topics: Record<string, Topic> = {
     group: "Agents and tasks",
     description: "Resume a saved conversation",
     usage:
-      "rl resume [codex|claude|agy|opencode] [--latest|-l|--l] [--desktop]",
+      "rl resume [codex|claude|agy|opencode] [--latest|--session <id>] [--desktop]",
     options: [
+      "--session <id>    Resume a full session ID saved for the specified agent in this workspace",
       "--latest, -l, --l  Resume the most recently used matching session directly",
       "--desktop         Open Codex or Claude Desktop instead of the terminal",
     ],
     notes: [
-      "Without a filter, offers both Codex and Claude sessions in this workspace.",
-      "One match resumes automatically; multiple matches open a picker.",
+      "Without an agent, lists sessions from all supported providers in this workspace.",
+      "One match resumes automatically. Multiple matches open a picker unless you use --latest or --session.",
       "Claude Desktop resumes the exact saved CLI session. Codex Desktop opens its workspace; choose the displayed session ID in the app.",
       "Desktop launch uses the native CLIs and their existing installation, platform and authentication requirements.",
     ],
@@ -374,12 +381,13 @@ const topics: Record<string, Topic> = {
     ],
   },
   "workflow sniperflow": {
-    description:
-      "Launch recursive ticket implementation with supervised Codex agents",
-    usage:
-      "rl workflow sniperflow '<objective>' [--lines 500] [--seconds 10800] [--agent-seconds N] [--writer-seconds N]",
+    description: sniperflowCommand.description,
+    usage: `${sniperflowCommand.command} [--provider codex|agy|claude|opencode] [--lines 500] [--seconds 10800] [--agent-seconds N] [--writer-seconds N]`,
     options: [
-      "--agent-seconds <N>  Default delegated assignment time (300 seconds)",
+      "--resume [run UUID] Resume the latest or a named unfinished run",
+      "--baseline <tree>    Original source tree for importing a pre-checkpoint draft",
+      "--provider <name>    Override the current harness for all roles (plain shell default: codex)",
+      "--agent-seconds <N>  Default delegated assignment time (600 seconds)",
       "--writer-seconds <N> Default writer time (900 seconds, or explicit --agent-seconds)",
       "--lines <N>         Set the total logic-line budget at launch or during a run",
       "--extend <seconds>  Extend the running workflow from a second terminal",
@@ -387,7 +395,7 @@ const topics: Record<string, Topic> = {
     ],
     notes: [
       "The orchestrator dispatches up to three file-exclusive writers. The product owner and three independent reviewers inspect their changes before acceptance.",
-      "The budget counts added production lines since launch. Tests, styles and data files are exempt. Accepted patches are applied to the worktree.",
+      "The budget counts production lines added minus production lines removed since launch. Tests, styles and data files are exempt. Accepted patches are applied to the worktree.",
     ],
   },
   "workflow configure": {
@@ -713,7 +721,7 @@ const topics: Record<string, Topic> = {
     usage:
       "rl git merge [target] [--squash -m <message>] [--cleanup] [--dry-run]",
     notes: [
-      "Requires clean source and target workspaces; defaults to fast-forward only.",
+      "Requires clean source and target workspaces. With a remote, pulls the target fast-forward-only before integrating the source.",
       "Use pr update to merge the latest base into remote PR branches instead.",
     ],
   },
@@ -780,7 +788,15 @@ const topics: Record<string, Topic> = {
     description: "Append a milestone or domain note",
     usage: "rl notes append <context|progress> <file|->",
     notes: [
-      "- reads stdin. Appends are locked to preserve concurrent updates.",
+      "- reads stdin. RL saves pending entries in the worktree when shared notes are read-only and syncs them automatically.",
+    ],
+  },
+  "notes sessions": {
+    description:
+      "Sync queued journal entries and print this workspace’s session folder",
+    usage: "rl notes sessions",
+    notes: [
+      "Set RL_OBSIDIAN_VAULT to an absolute vault path to save sessions in Obsidian.",
     ],
   },
   "notes summary": {
@@ -908,6 +924,19 @@ const topics: Record<string, Topic> = {
     description: "Print shell integration",
     usage: "rl setup shell <zsh|bash>",
     examples: ['eval "$(rl setup shell zsh)"'],
+  },
+  dashboard: {
+    group: "Workspaces",
+    description: "Serve the read-only RL Agents dashboard",
+    usage: "rl dashboard serve [--port 47831] [--name HOST]",
+  },
+  "dashboard report": {
+    description: "Print a Markdown report from retained workflow observations",
+    usage: "rl dashboard report <run-id>",
+  },
+  "dashboard serve": {
+    description: "Expose host observations on authenticated loopback HTTP",
+    usage: "rl dashboard serve [--port 47831] [--name HOST]",
   },
   cloud: {
     group: "Workspaces",

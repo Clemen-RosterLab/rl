@@ -143,9 +143,10 @@ export const rlSessionPlugin = async (ctx) => {
   const latestContext = new Map();
   const children = new Map();
 
-  const prepareTurn = (sid) => {
+  const prepareTurn = (sid, message) => {
     const eventName = started.has(sid) ? "UserPromptSubmit" : "SessionStart";
     const res = invokeHook(cwd, eventName, {
+      ...message,
       cwd,
       sessionId: sid,
       ...(children.has(sid) ? { agentId: sid } : {}),
@@ -161,10 +162,11 @@ export const rlSessionPlugin = async (ctx) => {
   };
 
   return {
-    "chat.message": async (input) => {
+    "chat.message": async (input, output) => {
       const sid = input?.sessionID;
       if (typeof sid !== "string" || !sid) return;
-      prepareTurn(sid);
+      const parts = output?.parts?.filter(p => p.type === "text" && !p.synthetic && !p.ignored);
+      prepareTurn(sid, {prompt: parts?.map(p => p.text).join("\\n"), message_id: output?.message?.id ?? input.messageID});
       turnPrepared.add(sid);
     },
     "experimental.chat.system.transform": async (input, output) => {
@@ -251,7 +253,15 @@ export const rlSessionPlugin = async (ctx) => {
       const sid = props?.sessionID ?? props?.info?.id;
       if (typeof sid !== "string" || !sid) return;
       if (type === "session.idle") {
+        let reply;
+        try {
+          const result = await ctx.client?.session.messages({path:{id:sid}, query:{limit:1}});
+          const last = result?.data?.at(-1);
+          if (last?.info?.role === "assistant") reply = last;
+        } catch { /* Older clients may omit message access. */ }
         invokeHook(cwd, "Stop", {
+          last_assistant_message: reply?.parts?.filter(p => p.type === "text" && !p.ignored).map(p => p.text).join("\\n"),
+          message_id: reply?.info?.parentID,
           cwd,
           sessionId: sid,
           ...(children.has(sid) ? { agentId: sid } : {}),

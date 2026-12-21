@@ -1,3 +1,4 @@
+import { flushJournals } from "./session-journal.js";
 import path from "node:path";
 import {
   args,
@@ -13,6 +14,7 @@ import {
   contextOptions,
   resolveWorkspace,
 } from "./command-context.js";
+import { publishedBranch } from "./git/base.js";
 import { worktrees } from "./repos.js";
 import {
   assertReady,
@@ -64,6 +66,39 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error("Target worktree is locked");
       assertReady(source.path, true, source.branch);
       assertReady(target, true, selected);
+      if (values.squash) required(values, "message");
+      if (!values["dry-run"]) {
+        const remotes = git(target, "remote").split("\n").filter(Boolean);
+        if (remotes.length) {
+          const saved = context.store
+            .records()
+            .find(
+              ([, data]) =>
+                data.worktree === target && data.status === "active",
+            );
+          const head = publishedBranch(
+            target,
+            selected,
+            remotes,
+            saved?.[1].baseBranch ?? context.defaultBase,
+          );
+          if (!head)
+            throw new Error(
+              "Cannot determine which remote branch to pull before merging",
+            );
+          git(
+            target,
+            "pull",
+            "--ff-only",
+            "--no-rebase",
+            "--no-autostash",
+            "--",
+            head.remote,
+            `refs/heads/${head.name}`,
+          );
+          assertReady(target, true, selected);
+        }
+      }
       const sourceHead = revision(source.path, "HEAD");
       const targetHead = revision(target, "HEAD");
       const mergeBase = git(target, "merge-base", targetHead, sourceHead);
@@ -75,7 +110,6 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error(
           "Fast-forward merge is not possible. Rebase the feature explicitly first",
         );
-      if (values.squash) required(values, "message");
       if (values["dry-run"]) {
         console.log(
           `Would ${values.squash ? "squash merge" : "fast-forward merge"} ${source.branch} into ${selected}${values.cleanup ? " and remove the clean source worktree" : ""}`,
@@ -130,6 +164,18 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error(
           "Integration succeeded; main checkout cannot be removed",
         );
+      await context.store.locked(() => {
+        const record = context.store
+          .records()
+          .find(
+            ([, data]) =>
+              data.status === "active" && data.worktree === source.path,
+          );
+        if (record) {
+          flushJournals(context.store, record[1]);
+          context.store.flushNotes(...record);
+        }
+      });
       process.chdir(target);
       git(context.repo, "worktree", "remove", source.path);
       await context.store.locked(() =>

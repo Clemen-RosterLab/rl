@@ -684,3 +684,42 @@ test("Antigravity independent reviews use immutable evidence, plan mode and vali
   assert.equal(failure.analysis, null);
   assert.match(failure.error, /Provider unavailable/);
 });
+
+test("Antigravity journals the explicit prompt once across model invocations and extracts only response text", (t) => {
+  const w = new Workspace(t);
+  const sid = randomUUID();
+  const transcriptPath = path.join(
+    w.env.RL_AGY_DATA_DIR!,
+    "brain",
+    sid,
+    ".system_generated/logs/transcript.jsonl",
+  );
+  const rows = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      status: "DONE",
+      content: "Inspect this issue.",
+    },
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "Verified the fix.",
+      thinking: "private reasoning",
+    },
+  ];
+  fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+  write(transcriptPath, rows.map((row) => JSON.stringify(row)).join("\n"));
+  const extra = { transcriptPath, lastUserInput: "Inspect this issue." };
+  hook(w, "PreInvocation", sid, { ...extra, invocationNum: 0 });
+  hook(w, "PreInvocation", sid, { ...extra, invocationNum: 1 });
+  hook(w, "Stop", sid, { ...extra, fullyIdle: true });
+  const folder = w.rl(["notes", "sessions"], { cwd: w.a }).stdout.trim();
+  const journal = read(path.join(folder, "agy-" + sid + ".md"));
+  assert.equal(journal.split("Inspect this issue.").length, 2);
+  assert.match(journal, /Verified the fix/);
+  assert.doesNotMatch(journal, /private reasoning/);
+});

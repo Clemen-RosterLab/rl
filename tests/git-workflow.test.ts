@@ -52,6 +52,22 @@ test("merge dry run and diverged/dirty guards preserve both branches", (t) => {
   assert.ok(fs.existsSync(source));
 });
 
+test("explicit merge pulls the target before integrating the feature", (t) => {
+  const w = new Workspace(t);
+  const source = w.managed("topic");
+  const remote = path.join(w.root, "origin.git");
+  w.command(["git", "init", "--bare", "-q", remote]);
+  w.git(w.repo, "remote", "add", "origin", remote);
+  w.git(w.repo, "push", "-u", "origin", "develop");
+  commit(w, w.b, "remote-only");
+  const published = w.git(w.b, "rev-parse", "HEAD");
+  w.git(w.b, "push", "origin", "HEAD:develop");
+  commit(w, source, "feature");
+  workflow(w, ["merge", "--squash", "-m", "combined"], { cwd: source });
+  assert.equal(w.git(w.repo, "rev-parse", "HEAD^"), published);
+  assert.equal(read(path.join(w.repo, "feature")), "feature");
+});
+
 test("successful fast-forward cleans only clean unlocked worktree and retains docs", (t) => {
   const w = new Workspace(t),
     source = w.managed("topic"),

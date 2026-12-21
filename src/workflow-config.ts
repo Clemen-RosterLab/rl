@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { validateCleanupPath } from "./cleanup-path.js";
 import { execute, git, gitEnv, inside } from "./common.js";
@@ -148,6 +149,20 @@ export function workflowEnvironment(
     RL_REPO_ROOT: repo,
     RL_WORKSPACE: workspace,
     RL_PORT: String(PORT_START + (hash.readUInt32BE(0) % PORT_COUNT)),
+  };
+}
+
+export function agentEnvironment(
+  repo: string,
+  workspace: string,
+): NodeJS.ProcessEnv {
+  const env = workflowEnvironment(repo, workspace, readWorkflowConfig(repo));
+  // Installed hooks invoke rl by name. Keep them on the launcher's state schema.
+  const bin = fileURLToPath(new URL("../bin", import.meta.url));
+  return {
+    ...env,
+    PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter),
+    RL_NODE: process.execPath,
   };
 }
 

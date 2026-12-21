@@ -1,3 +1,4 @@
+import { workspaceNote } from "../workspace-notes.js";
 import fs from "node:fs";
 import path from "node:path";
 import { pendingReviewFeedback } from "../review-store.js";
@@ -15,6 +16,7 @@ const DOCUMENT_EXCERPT_LIMIT = 12000;
 export function buildWorkspaceContextText(
   file: string,
   data: Instance,
+  readOnly = false,
 ): string {
   const sections: string[] = [
     `RL feature workspace: ${data.id}\nBranch: ${data.branch}`,
@@ -22,7 +24,7 @@ export function buildWorkspaceContextText(
     TASK_PAUSE_GUIDANCE,
   ];
 
-  const automation = automationContext(data.worktree);
+  const automation = automationContext(data.worktree, readOnly);
   if (automation) {
     sections.push(automation);
   }
@@ -42,12 +44,13 @@ export function buildWorkspaceContextText(
   }
 
   const stateDirectory = path.dirname(file);
-  for (const name of ["context.md", "progress.md"]) {
+  for (const kind of ["context", "progress"] as const) {
+    const name = kind + ".md";
     const source = path.join(stateDirectory, name);
     if (!fs.existsSync(source)) {
       continue;
     }
-    const text = fs.readFileSync(source, "utf8");
+    const text = workspaceNote(file, data, kind);
     sections.push(
       `${name} (${source}):\n${text.slice(0, DOCUMENT_EXCERPT_LIMIT)}`,
     );

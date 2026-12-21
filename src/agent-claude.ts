@@ -1,4 +1,4 @@
-import { sessionId } from "./common.js";
+import { object, sessionId } from "./common.js";
 import {
   AgentAdapter,
   contextResponse,
@@ -20,7 +20,14 @@ export const claude: AgentAdapter = {
   startArgs: (argv) => ["claude", ...argv],
   runArgs: (prompt, argv) => ["claude", "--print", ...argv, "--", prompt],
   parse(payload) {
-    return parseEvent(claude, payload);
+    const event = parseEvent(claude, payload);
+    if (
+      event.type === "notification" &&
+      object(payload) &&
+      payload.notification_type === "permission_prompt"
+    )
+      event.pendingPermission = true;
+    return event;
   },
   response: contextResponse,
 };

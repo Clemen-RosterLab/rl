@@ -1,0 +1,16 @@
+{
+  "name": "rl-agents-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && esbuild main.ts --bundle --platform=node --format=cjs --external:obsidian --outfile=main.js",
+    "test": "npm run build && node --test test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "linkedom": "^0.18.15",
+    "obsidian": "^1.8.7",
+    "typescript": "^5.8.0"
+  }
+}

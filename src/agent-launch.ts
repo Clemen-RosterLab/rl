@@ -1,3 +1,4 @@
+import { observeLaunch } from "./dashboard/attempt.js";
 import fs from "node:fs";
 import { agentAdapter } from "./agent-registry.js";
 import { desktopAgent, desktopLaunch } from "./agent-desktop.js";
@@ -7,7 +8,8 @@ import {
   contextOptions,
   resolveWorkspace,
 } from "./command-context.js";
-import { readWorkflowConfig, workflowEnvironment } from "./workflow-config.js";
+import { agentEnvironment } from "./workflow-config.js";
+import { syncOnEntry } from "./sync.js";
 import { contextText, Store } from "./store.js";
 
 export interface LaunchOptions {
@@ -31,7 +33,7 @@ export async function launchAgent(
         "Use --desktop with agent start, without a prompt or forwarded terminal options",
       );
   }
-  const [, data] = await store.locked(() => store.current(options.cwd));
+  const [file, data] = await store.locked(() => store.current(options.cwd));
   const headless = options.mode === "run";
   const prompt = options.prompt ?? "";
   if (headless && !prompt.trim())
@@ -43,18 +45,23 @@ export async function launchAgent(
     : headless
       ? adapter.runArgs(prompt, argv)
       : adapter.startArgs(argv);
-  const result = await execute(command, data.worktree, {
-    interactive: !headless,
-    terminalError: headless,
-    env: {
-      ...workflowEnvironment(
-        store.repo,
-        data.worktree,
-        readWorkflowConfig(store.repo),
-      ),
-      RL_STATE_DIR: store.stateDir,
-    },
-  });
+  // A switch with --agent already refreshed the workspace before setup.
+  if (options.mode === "start") await syncOnEntry(store, data);
+  const invoke = (attemptId?: string, onSpawn?: () => void) =>
+    execute(command, data.worktree, {
+      onSpawn,
+      interactive: !headless,
+      terminalError: headless,
+      env: {
+        ...agentEnvironment(store.repo, data.worktree),
+        RL_AGENT_HARNESS: adapter.name,
+        ...(attemptId ? { RL_OBS_ATTEMPT: attemptId } : {}),
+        RL_STATE_DIR: store.stateDir,
+      },
+    });
+  const result = options.desktop
+    ? await invoke()
+    : await observeLaunch(file, adapter.name, undefined, invoke);
   if (headless) process.stdout.write(result.stdout);
   return result.code;
 }

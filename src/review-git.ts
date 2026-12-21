@@ -397,6 +397,7 @@ export function changedFiles(
   root: string,
   from: string,
   to: string,
+  { detectRenames = true } = {},
 ): ChangedFile[] {
   const stats = new Map<
     string,
@@ -406,7 +407,7 @@ export function changedFiles(
     "diff",
     "--no-ext-diff",
     "--no-textconv",
-    "--find-renames",
+    detectRenames ? "--find-renames" : "--no-renames",
     "--numstat",
     "-z",
     from,
@@ -435,7 +436,7 @@ export function changedFiles(
     "diff",
     "--no-ext-diff",
     "--no-textconv",
-    "--find-renames",
+    detectRenames ? "--find-renames" : "--no-renames",
     "--raw",
     "--no-abbrev",
     "-z",

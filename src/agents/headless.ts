@@ -16,6 +16,7 @@ export interface StructuredAnalysisOptions {
   schema: Record<string, unknown>;
   model?: string;
   reasoning?: string;
+  allowFileReads?: boolean;
   timeoutMs?: number;
   maxOutputBytes?: number;
   signal?: AbortSignal;
@@ -71,7 +72,8 @@ export async function runStructuredAgentTurn(
     } else {
       flags = [
         "--tools",
-        "",
+        options.allowFileReads ? "Read,Glob,Grep" : "",
+        ...(options.allowFileReads ? ["--allowedTools", "Read,Glob,Grep"] : []),
         "--disallowedTools",
         "mcp__*",
         "--strict-mcp-config",

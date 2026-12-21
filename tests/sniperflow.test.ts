@@ -1,3 +1,4 @@
+import { dashboardGroups } from "../dist/dashboard/snapshot.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,10 +33,109 @@ test("sniperflow enforces exact writer paths and budgets additions from the init
   assert.ok(!fs.existsSync(path.join(w.a, "allowed.ts")));
 });
 
-function provider(w: Workspace) {
+test("isolates unstaged writer edits, checks reported patches, and enforces ownership before merging", (t) => {
+  const w = new Workspace(t);
+  write(path.join(w.a, "schema.graphql"), "old\n");
+  const draft = draftWorkspace(
+    w.a,
+    fs.mkdtempSync(path.join(w.root, "draft-")),
+  );
+  const writer = draft.writerCheckout(1);
+  const peer = draft.writerCheckout(2);
+  write(path.join(writer.cwd, "schema.graphql"), "changed\n");
+  write(path.join(writer.cwd, "new.ts"), "hello\n");
+  w.git(writer.cwd, "add", "-N", "--", "new.ts");
+  assert.equal(
+    fs.readFileSync(path.join(peer.cwd, "schema.graphql"), "utf8"),
+    "old\n",
+  );
+  assert.throws(() => writer.patch(patch("new.ts", "hello")), /differs/);
+  const delta = writer.patch("");
+  assert.throws(() => draft.applyWriter(delta, ["new.ts"]), /unassigned/);
+  assert.equal(draft.tree(), draft.base);
+  const reported = w.git(writer.cwd, "diff", "--cached", "HEAD") + "\n";
+  draft.applyWriter(writer.patch(reported), ["schema.graphql", "new.ts"]);
+  assert.equal(
+    fs.readFileSync(path.join(draft.cwd, "schema.graphql"), "utf8"),
+    "changed\n",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(w.a, "schema.graphql"), "utf8"),
+    "old\n",
+  );
+});
+
+test("legacy resume imports direct and intent-to-add edits without modifying the old draft or source", (t) => {
+  const w = new Workspace(t);
+  write(path.join(w.a, "tracked.ts"), "before\n");
+  const directory = fs.mkdtempSync(path.join(w.root, "draft-"));
+  const original = draftWorkspace(w.a, directory);
+  fs.unlinkSync(path.join(directory, "baseline.json"));
+  write(path.join(original.cwd, "tracked.ts"), "after\n");
+  write(path.join(original.cwd, "new.ts"), "new\n");
+  w.git(original.cwd, "add", "-N", "--", "new.ts");
+  const oldStatus = w.git(original.cwd, "status", "--porcelain");
+  assert.throws(() => draftWorkspace(w.a, directory, true), /--baseline/);
+  const resumed = draftWorkspace(w.a, directory, true, original.base);
+  assert.notEqual(resumed.cwd, original.cwd);
+  assert.equal(
+    fs.readFileSync(path.join(resumed.cwd, "new.ts"), "utf8"),
+    "new\n",
+  );
+  assert.equal(w.git(original.cwd, "status", "--porcelain"), oldStatus);
+  assert.equal(
+    fs.readFileSync(path.join(w.a, "tracked.ts"), "utf8"),
+    "before\n",
+  );
+  resumed.deliver();
+  assert.equal(
+    fs.readFileSync(path.join(w.a, "tracked.ts"), "utf8"),
+    "after\n",
+  );
+  assert.equal(fs.readFileSync(path.join(w.a, "new.ts"), "utf8"), "new\n");
+});
+
+test("budget measures net growth across eligible files and both sides of renames", (t) => {
+  const w = new Workspace(t);
+  write(path.join(w.a, "old.ts"), "old\nsecond\n");
+  write(path.join(w.a, "fixture.test.ts"), "one\ntwo\nthree\n");
+  const draft = draftWorkspace(
+    w.a,
+    fs.mkdtempSync(path.join(w.root, "draft-")),
+  );
+  const net = () => {
+    w.git(draft.cwd, "add", "-A");
+    return workloadLines(draft.cwd, draft.base, draft.tree());
+  };
+  write(path.join(draft.cwd, "old.ts"), "replacement\nsecond\n");
+  assert.equal(net(), 0);
+  fs.unlinkSync(path.join(draft.cwd, "old.ts"));
+  write(path.join(draft.cwd, "new.ts"), "new\n");
+  assert.equal(net(), -1);
+  fs.renameSync(
+    path.join(draft.cwd, "fixture.test.ts"),
+    path.join(draft.cwd, "imported.ts"),
+  );
+  assert.equal(net(), 2);
+});
+
+test("deleting tests gives no credit against the production line budget", (t) => {
+  const w = new Workspace(t);
+  write(path.join(w.a, "obsolete.test.ts"), "// test line\n".repeat(200));
+  const draft = draftWorkspace(
+    w.a,
+    fs.mkdtempSync(path.join(w.root, "draft-")),
+  );
+  fs.unlinkSync(path.join(draft.cwd, "obsolete.test.ts"));
+  write(path.join(draft.cwd, "feature.ts"), "work();\n".repeat(501));
+  w.git(draft.cwd, "add", "-A");
+  assert.equal(workloadLines(draft.cwd, draft.base, draft.tree()), 501);
+});
+
+function provider(w: Workspace, name = "codex") {
   w.env.SNIPER_LOG = path.join(w.root, "sniper.jsonl");
   w.stub(
-    "codex",
+    name,
     fs.readFileSync(
       path.join(ROOT, "tests/fixtures/sniperflow-provider.cjs"),
       "utf8",
@@ -62,7 +162,7 @@ test("public sniperflow launches roles, grants a requested extension, serializes
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.equal(events.find((e) => e.role === "writer-1").seconds, 900);
-  assert.equal(events.find((e) => e.role === "quality").seconds, 300);
+  assert.equal(events.find((e) => e.role === "quality").seconds, 600);
   const roles = events.map((e) => e.role);
   for (const role of [
     "orchestrator",
@@ -78,9 +178,146 @@ test("public sniperflow launches roles, grants a requested extension, serializes
   assert.equal(roles.filter((r) => r === "quality").length, 2);
   const state = JSON.parse(w.rl([...args, "--status"], { cwd: w.a }).stdout);
   assert.equal(state.status, "accepted");
+  const observed = dashboardGroups(w.state, Date.now()).groups.find(
+    (g) => g.id === state.id,
+  )!;
+  assert.equal(observed.outcome, "accepted");
+  assert.ok(
+    observed.agents.some(
+      (a) =>
+        a.role === "quality" && a.phase === "review" && a.review === "approved",
+    ),
+  );
+  assert.ok(
+    observed.agents.some(
+      (a) => a.role === "writer-1" && a.state === "finished",
+    ),
+  );
+  assert.equal(
+    new Set(observed.agents.map((a) => a.attemptId)).size,
+    observed.agents.length,
+  );
   const launchTime = Date.parse(state.deadline) - 3 * 60 * 60 * 1000;
   assert.ok(launchTime >= started && launchTime <= Date.now());
 });
+
+test("a queued writer can start once its file is free while an unrelated writer is still running", (t) => {
+  const w = new Workspace(t);
+  provider(w);
+  w.env.SNIPER_WRITER_GATE = path.join(w.root, "verified");
+  const run = w.rl(["workflow", "sniperflow", "Implement", "--seconds", "20"], {
+    cwd: w.a,
+  });
+  assert.match(run.stdout, /Sniperflow accepted/);
+  assert.equal(fs.readFileSync(w.env.SNIPER_WRITER_GATE, "utf8"), "verified");
+});
+
+test("failed run resumes the missing review with the same ID and already merged writers", (t) => {
+  const w = new Workspace(t);
+  provider(w);
+  w.env.SNIPER_FAIL_REVIEW = path.join(w.root, "interrupted");
+  const args = ["workflow", "sniperflow"];
+  const first = w.rl([...args, "Implement"], { cwd: w.a, ok: false });
+  assert.match(first.stderr, /Resume this run/);
+  const state = () =>
+    JSON.parse(w.rl([...args, "--status"], { cwd: w.a }).stdout);
+  const failed = state();
+  assert.equal(failed.status, "failed");
+  assert.ok(!fs.existsSync(path.join(w.a, "feature.ts")));
+  delete w.env.SNIPER_FAIL_REVIEW;
+  write(path.join(w.a, "outside.ts"), "external change\n");
+  assert.match(
+    w.rl([...args, "--resume", failed.id], { cwd: w.a, ok: false }).stderr,
+    /Source checkout changed/,
+  );
+  fs.unlinkSync(path.join(w.a, "outside.ts"));
+  const mark = fs.readFileSync(w.env.SNIPER_LOG!, "utf8").length;
+  const resumed = w.rl([...args, "--resume", "--seconds", "60"], { cwd: w.a });
+  assert.match(resumed.stdout, /Sniperflow accepted/);
+  const events = fs
+    .readFileSync(w.env.SNIPER_LOG!, "utf8")
+    .slice(mark)
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    events.map((e) => e.role),
+    ["quality", "orchestrator"],
+  );
+  assert.equal(state().id, failed.id);
+  assert.equal(
+    fs.readFileSync(path.join(w.a, "feature.ts"), "utf8"),
+    "hello\n",
+  );
+  assert.match(
+    w.rl([...args, "--resume", failed.id], { cwd: w.a, ok: false }).stderr,
+    /No unfinished/,
+  );
+});
+
+test("resume finishes a partially merged writer wave without replaying its successful patch", (t) => {
+  const w = new Workspace(t);
+  provider(w);
+  w.env.SNIPER_FAIL_VERIFY = path.join(w.root, "failed-verify");
+  const args = ["workflow", "sniperflow"];
+  assert.match(
+    w.rl([...args, "Implement"], { cwd: w.a, ok: false }).stderr,
+    /Resume this run/,
+  );
+  const state = JSON.parse(w.rl([...args, "--status"], { cwd: w.a }).stdout);
+  const mark = fs.readFileSync(w.env.SNIPER_LOG!, "utf8").length;
+  delete w.env.SNIPER_FAIL_VERIFY;
+  assert.match(
+    w.rl([...args, "--resume", state.id], { cwd: w.a }).stdout,
+    /Sniperflow accepted/,
+  );
+  const writers = fs
+    .readFileSync(w.env.SNIPER_LOG!, "utf8")
+    .slice(mark)
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((e) => e.role?.startsWith("writer"));
+  assert.ok(writers.some((e) => e.task.includes('"instructions":"Verify"')));
+  assert.ok(
+    writers.every((e) => !e.task.includes('"instructions":"Implement"')),
+  );
+});
+
+test("consultation during planning recovers from a specialist self-request and reaches delivery", (t) => {
+  const w = new Workspace(t);
+  provider(w);
+  w.env.SNIPER_CONSULT = "1";
+  const run = w.rl(["workflow", "sniperflow", "Implement", "--seconds", "60"], {
+    cwd: w.a,
+  });
+  assert.match(run.stdout, /Sniperflow accepted/);
+  assert.match(run.stderr, /specialist: Assigned/);
+  assert.equal(
+    fs.readFileSync(path.join(w.a, "feature.ts"), "utf8"),
+    "hello\n",
+  );
+});
+
+for (const harness of ["agy", "claude", "opencode"]) {
+  test(`sniperflow launched inside ${harness} uses that provider for all roles`, (t) => {
+    const w = new Workspace(t);
+    provider(w, harness);
+    w.env.SNIPER_CLI = CLI;
+    w.rl(["agent", "run", harness, "--prompt", "launch-sniperflow"], {
+      cwd: w.a,
+    });
+    const state = JSON.parse(
+      w.rl(["workflow", "sniperflow", "--status"], { cwd: w.a }).stdout,
+    );
+    assert.equal(state.provider, harness);
+    assert.equal(state.status, "accepted");
+    assert.equal(
+      fs.readFileSync(path.join(w.a, "feature.ts"), "utf8"),
+      "hello\n",
+    );
+  });
+}
 
 test("over-budget approval requires revision and fresh reviews before delivery", (t) => {
   const w = new Workspace(t);
@@ -143,6 +380,9 @@ test("live extension updates the overall deadline and overdue agents are warned 
   assert.equal(warning?.role, "specialist");
   assert.ok(
     log.some((entry) => entry.role === "specialist" && entry.seconds === 2),
+  );
+  assert.ok(
+    log.some((entry) => entry.role === "specialist" && entry.seconds === 5),
   );
   assert.throws(() => process.kill(warning.pid, 0), /ESRCH/);
 });

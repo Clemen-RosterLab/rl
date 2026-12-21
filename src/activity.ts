@@ -13,6 +13,8 @@ export interface Activity {
   observedAt: string;
   resumable: boolean;
   contextHash?: string;
+  attemptId?: string;
+  pendingPermission?: boolean;
 }
 
 export interface HookHealth {
@@ -99,6 +101,11 @@ export function recordActivity(
   // Arrival order is the only portable ordering available. Do not invent a
   // source timestamp or claim this is a process-liveness signal.
   item.state = nextActivityState(item.state, event.type);
+  const attemptId = z.uuid().safeParse(process.env.RL_OBS_ATTEMPT);
+  if (attemptId.success) item.attemptId = attemptId.data;
+  else if (event.type === "session.started") delete item.attemptId;
+  if (event.pendingPermission) item.pendingPermission = true;
+  else if (event.type !== "notification") delete item.pendingPermission;
   item.lastEvent = event.nativeEvent;
   item.observedAt = stamp;
   if (contextHash) {

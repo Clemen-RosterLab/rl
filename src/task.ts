@@ -1,3 +1,4 @@
+import { syncOnEntry } from "./sync.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -125,6 +126,7 @@ export async function continueTask(
       )
         throw new Error("Handoff session is missing from workspace history");
       const stamp = now();
+      context.store.flushNotes(file, data);
       const previousState = data.task!.state;
       const previousTime = data.task!.continuedAt;
       // Validate shell output before changing task state.
@@ -134,6 +136,7 @@ export async function continueTask(
       context.store.touch(file, data, stamp);
       return [file, data, handoff, previousState, previousTime, stamp] as const;
     });
+  await syncOnEntry(context.store, data);
   const prompt = [
     `Continue RL task ${data.id} on branch ${data.branch}.`,
     handoffText(handoff),

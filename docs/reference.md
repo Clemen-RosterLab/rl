@@ -157,7 +157,7 @@ under `rl agent`, cleanup under `rl storage`, and project/shell setup under
 | `rl switch` | Open or create a workspace |
 | `rl list` | List workspaces, optionally across repositories |
 | `rl status` | Inspect the selected repository (`--workspace` for workspace details) |
-| `rl sync` | Fetch and merge each active workspace's base into its branch |
+| `rl sync` | Pull each active workspace branch and merge its open PR base |
 | `rl delete` | Remove workspaces |
 | `rl storage` | Inspect workspace disk usage |
 | `rl clean` | Clean generated files from selected worktrees |
@@ -170,6 +170,18 @@ paths. Switching installs hooks and preserves existing notes. A checkout that RL
 adopts outside its usual worktree folder also appears in the open picker and can
 be selected by directory name or branch. Unadopted outside checkouts stay hidden;
 the delete picker remains restricted to the managed worktree folder.
+
+Opening a local workspace with the picker, `rl switch`, `rl agent start`,
+`rl resume`, or `rl continue` fetches remotes, refreshes the branch from its upstream, then
+checks for an open PR for that branch on the configured GitHub remotes. If it finds
+a single PR base, it merges that remote base branch. A feature branch tracking
+`test` or its saved creation base only merges that base when selected by an open PR. With a
+single remote, RL also supports remote names other than `origin`. For a branch
+without an upstream, RL uses the same-named remote branch if available.
+If a merge conflicts, RL lists the affected files, aborts that merge, and
+opens the workspace. A successful upstream update is kept. Dirty worktrees
+and in-progress Git operations skip merging. Use `rl switch --no-fetch` to
+open a workspace without the automatic update.
 
 `rl help path` documents printing workspace paths, and `rl help exec` describes
 running a command with a workspace's configured environment.
@@ -189,16 +201,15 @@ rl sync --dry-run             # fetch and preview; leave branches and working fi
 rl sync feature/login other   # sync only these workspace names or branches
 ```
 
-Sync fetches each configured remote once, then merges every workspace's saved
-base into that workspace's branch. If no base was saved, it uses the repository
-default. Unqualified bases such as `test` prefer the fetched `origin/test`;
-explicit local bases such as `refs/heads/parent-feature` stay local. Local stacked
-bases run before their dependent branches.
+Sync fetches each configured remote once and integrates each published head into
+its local workspace branch. After a successful pull it merges the base of that
+branch’s open PR on a configured GitHub remote. An unpublished branch or a branch
+without an open PR receives no base merge. Offline mode skips PR lookup.
 
 Only active RL workspaces in the selected repository are included. The main
 checkout, archived instances and unadopted branches are excluded. Dirty, locked,
 missing and busy worktrees are skipped. A fetch failure stops all merges.
-Conflicting merges are aborted to leave that branch unchanged, and independent
+RL aborts conflicting merges and retains any prior successful pull. Independent
 workspaces continue. The final summary lists updated, current, conflicted, skipped
 and failed branches; `--json` supplies structured results and conflicting files.
 Sync creates local merge commits when needed. Push the resulting branches when
@@ -606,6 +617,8 @@ rl git merge test --cleanup
 
 Merge targets a checked-out local branch in the main or a managed checkout.
 It requires clean source and target workspaces and defaults to fast-forward only.
+With a configured remote, RL first pulls the published target branch fast-forward-only.
+If the pull fails, RL stops before integrating the source. A dry run uses local refs.
 For an explicit squash merge, use `rl git merge test --squash -m "Add login"`.
 Conflicts are left available for normal Git resolution. Nothing implicitly
 stashes changes or force-pushes.
@@ -743,6 +756,7 @@ rl agent handoff claude --output handoff.md
 rl resume                # choose among this workspace's Codex and Claude sessions
 rl resume --latest       # resume the most recently used session directly (-l / --l)
 rl resume codex          # choose only among Codex sessions
+rl resume codex --session <id> # resume a specific saved Codex session
 rl resume codex --latest # resume the most recently used Codex session directly
 rl resume claude         # choose only among Claude sessions
 rl resume claude --desktop # open the selected saved CLI session in Claude Desktop
@@ -756,13 +770,18 @@ Both launch modes preserve agent options after `--`, use the selected workspace,
 and return the agent's exit status. Headless mode uses `codex exec`,
 `claude --print`, `agy --print` or `opencode run`. RL leaves permissions and authentication to the agent.
 
-`rl resume` lists saved sessions for the current RL workspace.
+`rl resume` lists saved sessions for the current RL worktree. If you switch
+branches in that worktree, resume opens the conversation on the checked-out
+branch and skips the automatic merge for the registered branch.
 If multiple sessions match, an `fzf` picker shows the agent, full session ID,
 last-used time, and start time, with the most recently used first. If exactly
 one session matches, it resumes automatically. An optional `codex`, `claude`, `agy` or `opencode`
 argument filters the choices. Escape cancels without launching an agent.
 Use `--latest` (or `-l` / `--l`) to skip the picker and resume the most recently
 used matching session directly.
+To skip the picker for a specific conversation, use `rl resume <agent> --session <id>`.
+The full UUID or OpenCode `ses_...` ID must be saved for that agent in the
+current workspace. You cannot combine `--session` with `--latest` or its aliases.
 `rl continue` still resumes the exact session saved in its task handoff.
 
 `--desktop` is opt-in on `rl agent start` and `rl resume`; the default remains
@@ -817,7 +836,7 @@ and trusted with `/hooks` before they run; session discovery works independently
 | Resume | `codex resume <UUID>` | `claude --resume <UUID>` | `agy --conversation <UUID>` | `opencode --session <ID>` |
 | Project hooks | `.codex/hooks.json` | `.claude/settings.local.json` | `.agents/hooks.json` | `.opencode/plugins/rl.js` |
 | Lifecycle | SessionStart, UserPromptSubmit, Stop, SessionEnd, SubagentStart, SubagentStop | Same | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, SubagentStart, SubagentStop |
-| Optional extended hooks | Interrupt | StopFailure, Notification | None | None |
+| Optional extended hooks | Interrupt, PermissionRequest | StopFailure, Notification | None | None |
 
 For Antigravity, run `rl setup adopt` once in an existing worktree, then start
 `agy` normally or use `rl agent start agy`. Its native hooks save conversation
@@ -850,6 +869,19 @@ Installed help is evidence for launch options; installed files are not proof of
 trusted hook delivery. Activity is `working`, `idle`, `ended`, or `stale` after
 30 minutes without an event. It describes observations, not process liveness.
 
+Codex may load the main checkout’s hook configuration in a linked worktree.
+RL routes those events to the adopted worktree named in the event when that
+worktree has its own RL handler installed for the same event.
+
+When Codex can read shared RL state but can write only in the worktree, its
+hooks return workspace context and record the latest delivery in the Git-ignored
+`.rl-hook-status/` directory. `rl doctor codex` identifies these workspace
+receipts. Saving shared session history, updating shared activity, and queuing
+new workflow requests require write access to shared state. Built-in automation skips milestone recording when shared state is read-only.
+Workspace-configured gates still report a blocking response when their required
+request cannot be recorded. During a detached HEAD, such as a rebase, hooks
+suspend branch tracking until a branch is checked out so Git recovery tools can run.
+
 Compatibility is tested with documented payloads, stub processes, and installed
 CLI help: Codex 0.160.1 and Claude Code 2.1.290. Live model sessions and all older
 versions are not certified. See the official [Codex hooks](https://learn.chatgpt.com/docs/hooks)
@@ -857,24 +889,29 @@ and [Claude hooks](https://code.claude.com/docs/en/hooks) contracts.
 
 ## Sniperflow
 
-From an adopted workspace with an authenticated Codex CLI, give the orchestrator a ticket objective.
+From an adopted workspace, give the orchestrator a ticket objective. All roles use the current Codex, Antigravity, Claude Code or OpenCode harness. From a plain shell the default is Codex. Use `--provider` to override it.
 
 ```sh
 rl workflow sniperflow 'Add a weekly total to the employee schedule'
 rl workflow sniperflow 'Implement the acceptance criteria in tickets/2481.md' --lines 300 --seconds 5400
 ```
 
-The run starts immediately in the foreground. The specialist traces affected code and gives evidence and confidence for each claim. The product owner defines acceptance criteria. The orchestrator delegates exact files to up to three concurrent writers. Overlapping assignments wait. Writers submit patches to an isolated draft that includes the starting checkout’s local changes. Each round, three reviewers inspect the writer diffs for regressions, maintainability and unnecessary code. The product owner checks the result against the objective. The orchestrator can request another implementation or review round and present counterarguments.
+The run starts immediately in the foreground. The specialist traces affected code and gives evidence and confidence for each claim. The product owner defines acceptance criteria. The orchestrator delegates exact files to up to three concurrent writers. Free writer slots immediately take ready work. Assignments touching overlapping paths wait in plan order. Each writer gets a private checkout of the current draft, including previously accepted assignments. RL captures direct edits or a returned patch, checks file ownership, and merges the changes into the draft. Failed assignments retain their checkout under the run directory. Each round, three reviewers inspect the writer diffs for regressions, maintainability and unnecessary code. The product owner checks the result against the objective. The orchestrator can request another implementation or review round and present counterarguments.
 
-The default budget is **500 added production lines**, measured across the cumulative Git diff from launch. Replacements count their added lines. Deletions earn no credit. RL uses file conventions to exempt tests, styles, JSON, generated files, documentation and other data or assets. There is no round limit. Acceptance requires the current draft to satisfy the budget, pass the four reviews and receive the orchestrator’s sign-off.
+The default budget is **500 net additional production lines**, measured across the cumulative Git diff from launch. Production lines removed offset production lines added across all eligible files. A one-for-one replacement uses zero lines of budget. RL uses file conventions to exempt tests, styles, JSON, generated files, documentation and other data or assets. There is no round limit. Acceptance requires the current draft to satisfy the budget, pass the four reviews and receive the orchestrator’s sign-off.
 
-The default run lasts up to **three hours**. The orchestrator runs until the workflow ends. It gives writers **15 minutes** by default and other delegated agents **5 minutes**. Use `--seconds` for the overall limit, `--agent-seconds` to set a shared assignment default, and `--writer-seconds` to set a separate writer default. Writer briefs identify the affected code, the requested behavior change, and a check with an expected result. The orchestrator can set individual deadlines and grant or deny an agent’s request for more time. RL asks for a final report before an assignment expires and terminates an unresponsive agent at cutoff. In another terminal in the same workspace:
+The default run lasts up to **three hours**. The orchestrator runs until the workflow ends. It gives writers **15 minutes** by default and other delegated agents **10 minutes**. Use `--seconds` for the overall limit, `--agent-seconds` to set a shared assignment default, and `--writer-seconds` to set a separate writer default. Writer briefs identify the affected code, the requested behavior change, and a check with an expected result. The orchestrator can set individual deadlines and grant or deny an agent’s request for more time. Each assignment starts with instructions to report progress or request more time before its deadline. Codex also receives a reminder during the turn. RL terminates an unresponsive assignment at cutoff. After a specialist, product owner or reviewer times out, the orchestrator decides whether to retry that role and assigns its new deadline. In another terminal in the same workspace:
 
 ```sh
 rl workflow sniperflow --status
+rl workflow sniperflow --resume                 # latest unfinished run if it is the current run
+rl workflow sniperflow --resume <run-uuid> --seconds 3600
 rl workflow sniperflow --lines 750     # set the running ticket’s total budget
 rl workflow sniperflow --extend 900
 ```
+
+Resume reuses the run ID, original checkout baseline, saved draft, completed discovery, merged writer assignments, and completed reviews for the interrupted round. In-flight agent turns start again. Each resume gets a fresh time window of the original duration unless you supply `--seconds`. If the source checkout has changed, restore it before resuming. Older runs that have only `latest.json` must still be the workspace’s current run. Supply `--baseline <original worktree tree ID>` to import their on-disk draft into a separate checkout. Older runs repeat discovery and review because they lack phase checkpoints.
+
 
 Acceptance applies the writer patch to the original checkout as unstaged changes. If the checkout changed independently, the run stops with its draft available for inspection. Status gives the run directory containing the draft and `events.jsonl`, including reports from incomplete runs. Ctrl-C stops the run.
 
@@ -1236,7 +1273,7 @@ protocol. Prompt hooks refresh it after configuration changes and compaction.
 The default queues the team at the parent's `task_planned` coding milestone or
 before its first edit. Before-edit/tool rules deny the pending tool until their
 request completes, is explicitly dismissed or its run is cancelled. Coordination
-tools are excluded from this gate. Child hooks do not recursively queue teams.
+tools are excluded from this gate. Standalone RL notes, workflow, status, help, list, doctor and session bookkeeping commands also pass the tool gate, including a notes append with quoted heredoc input. Codex applies its own sandbox and approval settings independently. Child hooks do not recursively queue teams.
 Normal session resume and task checkpoints remain independent.
 
 Automatic events are `session_start`, `prompt`, `before_edit`, `after_edit`,
@@ -1421,6 +1458,12 @@ supports explicit `--force`. Long injected notes include an excerpt and their pa
 
 State lives under `$RL_STATE_DIR/<repository-hash>/<instance-UUID>/`, outside
 the checkout, with `instance.json`, `context.md`, and `progress.md`.
+
+If shared state is read-only, `rl notes append` saves the entry in the worktree’s
+Git-ignored `.rl-pending-notes/` directory and reports that it is queued.
+`rl notes show` and agent context include queued entries. RL copies them into the
+shared Markdown document on the next writable note access or session context hook.
+
 Deleting a workspace archives its record. Recreating it starts a new instance
 with separate sessions. Back up state alongside your work.
 

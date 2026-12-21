@@ -142,10 +142,10 @@ import * as mod from ${JSON.stringify(pluginUrl)};
 const entries = Object.entries(mod);
 const nonFunctions = entries.filter(([, v]) => typeof v !== "function").map(([k]) => k);
 const uniqueCount = new Set(Object.values(mod)).size;
-const hooks = await mod.default({ directory: ${JSON.stringify(w.a)} });
+const hooks = await mod.default({ directory: ${JSON.stringify(w.a)}, client:{session:{messages: async () => ({data:[{info:{role:"assistant",parentID:"user-1"},parts:[{type:"text",text:"OpenCode completed."},{type:"reasoning",text:"internal-only"}]}]})}} });
 
 const systemFirst = [];
-await hooks["chat.message"]({ sessionID: ${JSON.stringify(sid)} }, {});
+await hooks["chat.message"]({ sessionID: ${JSON.stringify(sid)} }, { message:{id:"user-1"}, parts:[{type:"text",text:"Check this workspace."}] });
 await hooks["experimental.chat.system.transform"]({ sessionID: ${JSON.stringify(sid)} }, { system: systemFirst });
 
 await hooks.event({
@@ -180,6 +180,14 @@ console.log(JSON.stringify({ nonFunctions, uniqueCount, systemFirst, childSystem
 `,
   );
 
+  const folder = w.rl(["notes", "sessions"], { cwd: w.a }).stdout.trim();
+  const journal = fs.readFileSync(
+    path.join(folder, "opencode-" + sid + ".md"),
+    "utf8",
+  );
+  assert.match(journal, /Check this workspace/);
+  assert.match(journal, /OpenCode completed/);
+  assert.doesNotMatch(journal, /internal-only/);
   assert.deepEqual(observed.nonFunctions, []);
   assert.equal(observed.uniqueCount, 1);
   assert.equal(observed.systemFirst.length, 1);
