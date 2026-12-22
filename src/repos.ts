@@ -1006,7 +1006,13 @@ export async function main(argv: string[]): Promise<number> {
 
   const localRows = results.flatMap((result) => result.rows);
   const combinedRows = [
-    ...localRows,
+    ...localRows.map((row) => ({
+      ...row,
+      canOpen:
+        row.status === "active" &&
+        row.gitStatus.availability === "ok" &&
+        !row.gitStatus.branchChanged,
+    })),
     ...(cloudResult ? cloudResult.rows : []),
   ].sort((a, b) =>
     [a.repositoryName, a.id, a.status]

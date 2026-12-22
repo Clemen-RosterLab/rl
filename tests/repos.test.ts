@@ -147,6 +147,7 @@ test("unadopted managed worktrees are visible without state mutations", (t) => {
     (r: { worktree: string }) => r.worktree === root,
   );
   assert.equal(row.status, "unregistered");
+  assert.equal(row.canOpen, false);
   assert.equal(row.gitStatus.dirty, false);
   assert.ok(!fs.existsSync(path.join(root, ".codex")));
 });
@@ -154,13 +155,19 @@ test("overview exposes detached, switched, missing and archived worktrees", (t) 
   const { w, overview } = fixture(t);
   const row = () =>
     overview().instances.find((r: { worktree: string }) => r.worktree === w.a);
+  assert.equal(row().canOpen, true);
   w.git(w.a, "checkout", "-q", "--detach");
   assert.equal(row().gitStatus.branch, "(detached)");
   assert.equal(row().gitStatus.branchChanged, true);
+  assert.equal(row().canOpen, false);
   w.git(w.a, "checkout", "-q", "-b", "switched");
+  assert.equal(row().canOpen, false);
   assert.match(w.rl(["list", "--all"]).stdout, /\[changed\] switched/);
   w.git(w.repo, "worktree", "remove", "--force", w.a);
-  assert.equal(row().gitStatus.availability, "missing");
+  const missing = row();
+  assert.equal(missing.gitStatus.availability, "missing");
+  assert.equal(missing.status, "active");
+  assert.equal(missing.canOpen, false);
   w.rl(["--repo", "beta", "switch", "-c", "deleted-task"]);
   w.rl(["--repo", "beta", "delete", "deleted-task"]);
   assert.ok(
